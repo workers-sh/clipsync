@@ -1,12 +1,31 @@
 [package]
 name = "clipsync-desktop"
-version = "0.1.0"
+version = "2.0.0"
 edition = "2024"
 
 [dependencies]
+aes-gcm = "0.10"
 arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
+getrandom = "0.3"
+hmac = "0.12"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+qrcode = { version = "0.14", default-features = false }
 sha2 = "0.10"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+x11rb = { version = "0.13", features = ["xfixes"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+tray-icon = { version = "0.21", default-features = false }
+winit = { version = "0.30", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
 
 [profile.release]
 opt-level = 3

@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -23,10 +23,10 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
           java-version: '17'
@@ -42,6 +42,15 @@ jobs:
             VER="${PROP_VER}-${GITHUB_SHA::7}"
           fi
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Test the protocol
+        run: |
+          javac -d "$RUNNER_TEMP/cls" ClipProto.java tests/ProtoTest.java
+          java -cp "$RUNNER_TEMP/cls" ProtoTest
+
+      - name: Check that the tag matches the sources
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: grep -qx "version=${GITHUB_REF_NAME}" ksu-module/module.prop
 
       - name: Build KernelSU module
         env:
@@ -82,7 +91,7 @@ jobs:
           cat dist/update.json
 
       - name: Upload module artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: clipsync-module
           path: |
@@ -112,25 +121,33 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+        run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
 
       - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: desktop
 
       - name: Run cargo clippy
         working-directory: desktop
-        run: cargo clippy --all-targets
+        run: cargo clippy --all-targets --locked
+
+      - name: Run unit tests
+        working-directory: desktop
+        run: cargo test --locked
 
       - name: Build clipsync-desktop
         working-directory: desktop
-        run: cargo build --release
+        run: cargo build --release --locked
+
+      - name: End-to-end test (X11)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y xvfb xclip
+          python3 tests/e2e.py x11
 
       - name: Stage desktop binary
         shell: bash
@@ -140,7 +157,7 @@ jobs:
           ls -lh "dist/${{ matrix.asset }}"
 
       - name: Upload desktop artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.asset }}
           path: dist/${{ matrix.asset }}
@@ -151,9 +168,11 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [build-module, build-desktop]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: release-assets
           merge-multiple: true
@@ -165,13 +184,11 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          body_path: release-assets/changelog.md
-          generate_release_notes: true
-          files: |
-            release-assets/ClipSync-KSU-*.zip
-            release-assets/clipsync-desktop-*
-            release-assets/SHA256SUMS.txt
-            release-assets/update.json
-            release-assets/changelog.md
+        working-directory: release-assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
+            --notes-file changelog.md --generate-notes \
+            ClipSync-KSU-*.zip clipsync-desktop-* SHA256SUMS.txt update.json changelog.md

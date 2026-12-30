@@ -5,7 +5,13 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 OUT_DIR="${OUT_DIR:-$ROOT/dist}"
 
 PROP_VERSION="$(grep -E '^version=' "$ROOT/ksu-module/module.prop" | head -n1 | cut -d= -f2-)"
-VERSION="${VERSION:-${PROP_VERSION:-v1.2.0}}"
+VERSION="${VERSION:-${PROP_VERSION:-v0.0.0}}"
+
+CARGO_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/desktop/Cargo.toml" | head -n1)"
+if [ "v$CARGO_VERSION" != "$PROP_VERSION" ]; then
+  echo "ERROR: version mismatch: desktop v$CARGO_VERSION, module $PROP_VERSION" >&2
+  exit 1
+fi
 
 BUILD_MODULE=1
 BUILD_DESKTOP=1
@@ -72,7 +78,7 @@ if [ "$BUILD_MODULE" -eq 1 ]; then
   mkdir -p "$DEX_WORK/classes" "$DEX_WORK/out"
   javac --release 11 -classpath "$ANDROID_JAR" -d "$DEX_WORK/classes" \
     "$ROOT/stubs/android/content/IOnPrimaryClipChangedListener.java" \
-    "$ROOT/ClipSyncAndroid.java"
+    "$ROOT/ClipProto.java" "$ROOT/ClipPeer.java" "$ROOT/ClipSyncAndroid.java"
   "$ANDROID_BUILD_TOOLS/d8" --min-api 29 --lib "$ANDROID_JAR" \
     --output "$DEX_WORK/out" \
     $(find "$DEX_WORK/classes" -name '*.class')
@@ -109,7 +115,7 @@ if [ "$BUILD_DESKTOP" -eq 1 ]; then
   echo "==> [Desktop] Building clipsync-desktop (Rust release)..."
   (
     cd "$ROOT/desktop"
-    cargo build --release
+    cargo build --release --locked
   )
   BIN_NAME="clipsync-desktop"
   [ -f "$ROOT/desktop/target/release/clipsync-desktop.exe" ] && BIN_NAME="clipsync-desktop.exe"

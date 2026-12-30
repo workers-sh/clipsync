@@ -21,11 +21,13 @@ Syncs text, images, screenshots, and files up to 25 MB over your local LAN with 
 
 ## Features
 
-- **100% local LAN sync**: Automatic peer discovery over UDP (`:45890`) and direct HTTP transfer (`:45891`) authenticated with a shared token — no cloud servers, no accounts, no telemetry.
-- **Text, images, screenshots & files**: Bidirectional clipboard sync up to **25 MB**, including automatic screenshot push from Android and automatic daily cleanup of old transferred files.
+- **100% local LAN sync**: Automatic peer discovery over UDP (`:45890`) and direct HTTP transfer (`:45891`) encrypted with AES-256-GCM keys derived from a shared token, which itself is never sent — no cloud servers, no accounts, no telemetry.
+- **Text, images, screenshots & files**: Bidirectional clipboard sync up to **25 MB**, including automatic screenshot push from Android and automatic cleanup of old transferred files. A copy of several files at once is not sent.
+- **Several computers**: One phone syncs with up to 8 computers that share its token. Clips go between the phone and each computer, not from computer to computer.
+- **Survives short disconnects**: Clips copied on the phone are kept for 5 minutes and sent once the computer is back.
 - **Zero-APK Android agent**: Runs as a tiny `clipsync.dex` process via `app_process` (`uid 2000` shell) with near-zero battery and RAM overhead, sleep-aware pausing, and SHA-256 echo suppression.
-- **KernelSU WebUI dashboard**: Inspect peer status, live sync history, logs, pause/resume sync, toggle auto-screenshot, and view/change the shared token right inside KernelSU Manager.
-- **Cross-platform Rust desktop daemon**: Native binaries for **macOS (arm64)**, **Linux (x86_64, Wayland & X11)**, and **Windows (x86_64)**.
+- **KernelSU WebUI dashboard**: Inspect peer status, live sync history, logs, pause/resume sync, toggle auto-screenshot, stop sending passwords (off by default), and view/change the shared token right inside KernelSU Manager.
+- **Cross-platform Rust desktop daemon**: Native binaries for **macOS (arm64)**, **Linux (x86_64, Wayland & X11)**, and **Windows (x86_64)**, with a tray icon and start at login.
 - **KernelSU `updateJson` auto-updates**: New module releases are delivered directly inside KernelSU / Magisk Manager.
 
 ---
@@ -35,7 +37,7 @@ Syncs text, images, screenshots, and files up to 25 MB over your local LAN with 
 | Component | Description |
 | :--- | :--- |
 | **`desktop/`** | Cross-platform Rust daemon (`clipsync-desktop`). Monitors desktop clipboard via `arboard`, broadcasts LAN discovery beacons on UDP `:45890`, serves/receives clipboard payloads over HTTP `:45891`, and cleans up stale received files automatically. |
-| **`ClipSyncAndroid.java`** | Lightweight Android DEX agent (`clipsync.dex`) launched via `app_process`. Hooks primary clipboard changes (`IOnPrimaryClipChangedListener`), detects screen/sleep state, watches screenshots, and exposes a local control API (`127.0.0.1:45892`) for the WebUI. |
+| **`ClipSyncAndroid.java`** | Lightweight Android DEX agent (`clipsync.dex`, with `ClipProto.java` and `ClipPeer.java` for the network part) launched via `app_process`. Needs Android 10 or later. Hooks primary clipboard changes (`IOnPrimaryClipChangedListener`), detects screen/sleep state, watches screenshots, and exposes a local control API (`127.0.0.1:45892`) for the WebUI. |
 | **`ksu-module/`** | KernelSU / Magisk module scripts (`customize.sh`, `service.sh`, `action.sh`, `ctl.sh`, `uninstall.sh`) and the embedded KernelSU WebUI (`webroot/index.html`). |
 
 ---
@@ -50,23 +52,35 @@ Syncs text, images, screenshots, and files up to 25 MB over your local LAN with 
 
 ### 2. Desktop (macOS / Linux / Windows)
 
-Download the prebuilt binary for your OS from [**Releases**](https://github.com/workers-sh/clipsync/releases) (or build locally) and run it with the same token as on your phone:
+Download the prebuilt binary for your OS from [**Releases**](https://github.com/workers-sh/clipsync/releases) (or build locally) and pair it with the phone. Either let the computer make the token and scan it:
 
 ```bash
 chmod +x clipsync-desktop
+./clipsync-desktop --pair
+```
+
+Scan the QR code with the phone's camera, copy the text, paste it as the token in the ClipSync WebUI and save. Or use the token the phone already has:
+
+```bash
 ./clipsync-desktop --token "<YOUR_TOKEN>"
 ```
 
-You can also pass the token via environment variable:
+The token is remembered, so later runs need no options. Start at login:
 
 ```bash
-export CLIPSYNC_TOKEN="<YOUR_TOKEN>"
-./clipsync-desktop
+./clipsync-desktop --autostart on
 ```
 
-Optional flags:
-- `--token <SECRET>` — shared LAN authentication token (or `CLIPSYNC_TOKEN` env var)
-- `--id <NAME>` — custom device identifier (defaults to `desktop-<os>`)
+Options (remembered, except the last four):
+- `--token <TOKEN>` — shared token, at least 16 characters (`CLIPSYNC_TOKEN` overrides it for one run)
+- `--id <NAME>` — name of this computer, unique among your computers
+- `--keep-hours <N>` — delete files in `Downloads/ClipSync` after N hours, `0` = never (default 24)
+- `--skip-sensitive on|off` — do not send what password managers mark as secret (default off)
+- `--autostart on|off`, `--pair`, `--no-tray`, `--background`
+
+On Linux the tray icon needs a desktop with StatusNotifierItem support (KDE, or GNOME with the AppIndicator extension).
+
+> **Upgrading from 1.x:** update the phone and the computer together, the protocols are incompatible. Tokens shorter than 16 characters and the old default `clipsync-local-secret` are no longer accepted; the phone replaces them with a random one.
 
 ---
 
@@ -94,6 +108,18 @@ Artifacts are written to `dist/`:
 - `dist/ClipSync-KSU-<version>.zip`
 - `dist/clipsync.dex`
 - `dist/clipsync-desktop` (or `.exe` on Windows)
+
+### Tests
+
+```bash
+(cd desktop && cargo test && cargo build --release)
+```
+
+```bash
+python3 tests/e2e.py x11
+```
+
+The second one runs the real daemon against the phone's network code; it needs a JDK, `xvfb` and `xclip` (or `sway` and `wl-clipboard` with `wayland` as the argument).
 
 ### Development & Pre-commit Hooks
 
