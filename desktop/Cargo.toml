@@ -1,0 +1,15 @@
+[package]
+name = "clipsync-desktop"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+sha2 = "0.10"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
