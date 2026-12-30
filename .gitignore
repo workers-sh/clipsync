@@ -1,0 +1,21 @@
+# Build outputs
+dist/
+*.zip
+*.dex
+clipsync-desktop
+clipsync-desktop.exe
+
+# Rust build artifacts
+desktop/target/
+
+# Local secrets & tokens
+token.txt
+ksu-module/token.txt
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.idea/
+.vscode/

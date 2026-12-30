@@ -1,0 +1,33 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+        exclude: '\.(svg|png)$'
+      - id: end-of-file-fixer
+        exclude: '\.(svg|png)$'
+      - id: check-yaml
+      - id: check-json
+      - id: check-merge-conflict
+      - id: detect-private-key
+      - id: check-added-large-files
+        args: ['--maxkb=1024']
+
+  - repo: local
+    hooks:
+      - id: shell-syntax
+        name: Shell script syntax check (bash -n)
+        entry: bash -c 'for f in "$@"; do bash -n "$f" || exit 1; done' --
+        language: system
+        files: '\.sh$'
+      - id: cargo-clippy
+        name: Rust cargo clippy (desktop)
+        entry: bash -c 'cd desktop && cargo clippy --all-targets'
+        language: system
+        files: '^desktop/.*\.(rs|toml)$'
+        pass_filenames: false
+      - id: conventional-commit-msg
+        name: Conventional Commits check
+        stages: [commit-msg]
+        entry: bash -c 'grep -Eq "^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9._-]+\))?!?: .+" "$1" || { echo "Commit message must follow Conventional Commits (e.g. feat(desktop): ...)"; exit 1; }' --
+        language: system
