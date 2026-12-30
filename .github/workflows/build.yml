@@ -1,0 +1,177 @@
+name: Build ClipSync
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build-module:
+    name: Build KernelSU Module (Android DEX)
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Resolve version
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME}"
+          else
+            PROP_VER="$(grep -E '^version=' ksu-module/module.prop | head -n1 | cut -d= -f2-)"
+            VER="${PROP_VER}-${GITHUB_SHA::7}"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Build KernelSU module
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          chmod +x build.sh
+          ./build.sh --module-only
+
+      - name: Generate changelog.md and update.json for release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          VER="${GITHUB_REF_NAME}"
+          VER_NO_V="${VER#v}"
+          awk -v v="$VER_NO_V" '
+            $0 ~ "^## \\[" v "\\]" { found=1; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md > dist/changelog.md || true
+          if [ ! -s dist/changelog.md ]; then
+            echo "## ClipSync ${VER}" > dist/changelog.md
+          fi
+
+          if [[ "$VER" =~ ^v?([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+            VCODE=$((10#${BASH_REMATCH[1]} * 10000 + 10#${BASH_REMATCH[2]} * 100 + 10#${BASH_REMATCH[3]}))
+          else
+            VCODE="$(grep -E '^versionCode=' ksu-module/module.prop | head -n1 | cut -d= -f2-)"
+          fi
+
+          cat > dist/update.json <<EOF
+          {
+            "version": "${VER}",
+            "versionCode": ${VCODE},
+            "zipUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/${VER}/ClipSync-KSU-${VER}.zip",
+            "changelog": "https://github.com/${GITHUB_REPOSITORY}/releases/download/${VER}/changelog.md"
+          }
+          EOF
+          cat dist/update.json
+
+      - name: Upload module artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: clipsync-module
+          path: |
+            dist/ClipSync-KSU-*.zip
+            dist/update.json
+            dist/changelog.md
+          if-no-files-found: error
+
+  build-desktop:
+    name: Build Desktop Daemon (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            label: macOS arm64
+            asset: clipsync-desktop-macos-arm64
+            ext: ''
+          - os: ubuntu-latest
+            label: Linux x86_64
+            asset: clipsync-desktop-linux-x86_64
+            ext: ''
+          - os: windows-latest
+            label: Windows x86_64
+            asset: clipsync-desktop-windows-x86_64.exe
+            ext: '.exe'
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+
+      - name: Run cargo clippy
+        working-directory: desktop
+        run: cargo clippy --all-targets
+
+      - name: Build clipsync-desktop
+        working-directory: desktop
+        run: cargo build --release
+
+      - name: Stage desktop binary
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "desktop/target/release/clipsync-desktop${{ matrix.ext }}" "dist/${{ matrix.asset }}"
+          ls -lh "dist/${{ matrix.asset }}"
+
+      - name: Upload desktop artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-module, build-desktop]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          sha256sum ClipSync-KSU-*.zip clipsync-desktop-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: release-assets/changelog.md
+          generate_release_notes: true
+          files: |
+            release-assets/ClipSync-KSU-*.zip
+            release-assets/clipsync-desktop-*
+            release-assets/SHA256SUMS.txt
+            release-assets/update.json
+            release-assets/changelog.md
