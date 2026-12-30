@@ -1,0 +1,563 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>ClipSync Dashboard</title>
+<style>
+  :root {
+    --bg: #0b0d11;
+    --surface: #141820;
+    --surface-2: #1c222d;
+    --border: rgba(255,255,255,0.07);
+    --text: #eef2f7;
+    --muted: #8b95a7;
+    --accent: #6c8cff;
+    --green: #34d399;
+    --yellow: #fbbf24;
+    --red: #f87171;
+    --radius: 16px;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    font-size: 14px;
+    line-height: 1.45;
+  }
+  .wrap {
+    max-width: 560px;
+    margin: 0 auto;
+    padding: max(20px, env(safe-area-inset-top)) 16px max(28px, env(safe-area-inset-bottom));
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 2px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .logo {
+    width: 36px; height: 36px;
+    border-radius: 11px;
+    background: linear-gradient(135deg, #4f6ef7, #7c5cff);
+    display: grid; place-items: center;
+    box-shadow: 0 6px 18px rgba(92,116,255,0.28);
+  }
+  .brand h1 { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: -0.02em; }
+  .brand span { font-size: 11px; color: var(--muted); display: block; margin-top: -1px; }
+  .ver {
+    font-size: 11px; color: var(--muted);
+    background: var(--surface); border: 1px solid var(--border);
+    padding: 4px 9px; border-radius: 999px;
+  }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px;
+  }
+
+  /* Status Hero */
+  .hero {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .status-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .dot {
+    width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0;
+    background: var(--red);
+    box-shadow: 0 0 0 0 rgba(248,113,113,0.45);
+  }
+  .dot.ok {
+    background: var(--green);
+    animation: pulse-green 2.2s infinite;
+  }
+  .dot.warn {
+    background: var(--yellow);
+    animation: pulse-yellow 2.2s infinite;
+  }
+  @keyframes pulse-green {
+    0% { box-shadow: 0 0 0 0 rgba(52,211,153,0.55); }
+    70% { box-shadow: 0 0 0 9px rgba(52,211,153,0); }
+    100% { box-shadow: 0 0 0 0 rgba(52,211,153,0); }
+  }
+  @keyframes pulse-yellow {
+    0% { box-shadow: 0 0 0 0 rgba(251,191,36,0.55); }
+    70% { box-shadow: 0 0 0 9px rgba(251,191,36,0); }
+    100% { box-shadow: 0 0 0 0 rgba(251,191,36,0); }
+  }
+  .status-title { font-size: 16px; font-weight: 600; }
+  .status-sub {
+    font-size: 12px; color: var(--muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .pill {
+    font-size: 11px; font-weight: 600;
+    padding: 5px 10px; border-radius: 999px;
+    background: var(--surface-2); color: var(--muted);
+    white-space: nowrap;
+  }
+  .pill.ok { background: rgba(52,211,153,0.14); color: var(--green); }
+  .pill.warn { background: rgba(251,191,36,0.14); color: var(--yellow); }
+  .pill.err { background: rgba(248,113,113,0.14); color: var(--red); }
+
+  /* Actions */
+  .actions {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 8px;
+    margin-top: 14px;
+  }
+  button {
+    appearance: none; border: 1px solid var(--border);
+    background: var(--surface-2); color: var(--text);
+    border-radius: 12px; padding: 10px 12px;
+    font-size: 13px; font-weight: 600;
+    display: flex; align-items: center; justify-content: center; gap: 7px;
+    cursor: pointer; transition: transform 0.08s ease, background 0.15s ease;
+  }
+  button:active { transform: scale(0.97); }
+  button.primary { background: rgba(108,140,255,0.18); border-color: rgba(108,140,255,0.35); color: #a5b8ff; }
+  button.danger { background: rgba(248,113,113,0.14); border-color: rgba(248,113,113,0.3); color: #fca5a5; }
+  button.success { background: rgba(52,211,153,0.15); border-color: rgba(52,211,153,0.32); color: #6ee7b7; }
+  button:disabled { opacity: 0.5; pointer-events: none; }
+
+  /* Stats grid */
+  .stats {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 10px;
+  }
+  .stat {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 12px 14px;
+  }
+  .stat-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .stat-val { font-size: 18px; font-weight: 700; margin-top: 3px; }
+  .stat-sub { font-size: 11px; color: var(--muted); margin-top: 1px; }
+
+  /* Section header */
+  .sec-head {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 10px;
+  }
+  .sec-title { font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+  .mini-btn {
+    padding: 5px 10px; font-size: 11px; border-radius: 8px;
+    background: var(--surface-2); color: var(--muted);
+  }
+
+  /* History */
+  .hist-list { display: flex; flex-direction: column; gap: 8px; }
+  .hist-item {
+    display: flex; align-items: center; gap: 10px;
+    background: var(--surface-2);
+    border-radius: 11px; padding: 9px 11px;
+  }
+  .badge {
+    font-size: 10px; font-weight: 700; padding: 3px 6px;
+    border-radius: 6px; letter-spacing: 0.03em; flex-shrink: 0;
+  }
+  .badge.rx { background: rgba(52,211,153,0.16); color: var(--green); }
+  .badge.tx { background: rgba(108,140,255,0.18); color: #9eb4ff; }
+  .badge.type { background: rgba(255,255,255,0.07); color: var(--text); }
+  .hist-body { min-width: 0; flex: 1; }
+  .hist-prev {
+    font-size: 13px; color: var(--text);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .hist-meta { font-size: 11px; color: var(--muted); margin-top: 1px; }
+  .empty { text-align: center; color: var(--muted); font-size: 12px; padding: 14px 0; }
+
+  /* Token */
+  .row { display: flex; gap: 8px; }
+  input[type="text"], input[type="password"] {
+    flex: 1; min-width: 0;
+    background: var(--surface-2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 10px;
+    padding: 9px 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px; outline: none;
+  }
+  input:focus { border-color: rgba(108,140,255,0.55); }
+
+  /* Logs */
+  pre.logbox {
+    margin: 0;
+    background: #090b0f;
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    padding: 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    line-height: 1.4;
+    color: #9aa6b8;
+    max-height: 220px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .toast {
+    position: fixed; left: 50%; bottom: max(20px, env(safe-area-inset-bottom));
+    transform: translateX(-50%) translateY(20px);
+    background: #232a38; color: var(--text);
+    border: 1px solid rgba(255,255,255,0.12);
+    padding: 9px 16px; border-radius: 999px;
+    font-size: 12px; font-weight: 600;
+    opacity: 0; pointer-events: none;
+    transition: opacity 0.18s ease, transform 0.18s ease;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+    z-index: 99;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="header">
+    <div class="brand">
+      <div class="logo">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+        </svg>
+      </div>
+      <div>
+        <h1>ClipSync</h1>
+        <span>LAN Clipboard Bridge</span>
+      </div>
+    </div>
+    <div class="ver">v1.0 · KSU</div>
+  </div>
+
+  <!-- Connection Status -->
+  <div class="card">
+    <div class="hero">
+      <div class="status-left">
+        <div id="dot" class="dot"></div>
+        <div style="min-width:0">
+          <div id="stTitle" class="status-title">Загрузка...</div>
+          <div id="stSub" class="status-sub">Опрос демона...</div>
+        </div>
+      </div>
+      <div id="stPill" class="pill">...</div>
+    </div>
+    <div class="actions">
+      <button id="btnPower" class="primary" onclick="togglePower()">Запустить</button>
+      <button id="btnPause" onclick="togglePause()">Пауза</button>
+      <button id="btnShots" class="primary" onclick="toggleAutoShots()">Скрины: ВКЛ</button>
+      <button onclick="doAction('rediscover', 'Поиск ПК запущен')">Найти ПК</button>
+      <button onclick="doAction('cleanup', 'Кэш ClipSync очищен')">Очистить кэш</button>
+      <button onclick="doAction('restart', 'Демон перезапущен')">Рестарт</button>
+    </div>
+  </div>
+
+  <!-- Metrics -->
+  <div class="stats">
+    <div class="stat">
+      <div class="stat-label">Получено с ПК</div>
+      <div id="rxVal" class="stat-val">0</div>
+      <div id="rxSub" class="stat-sub">0 KB</div>
+    </div>
+    <div class="stat">
+      <div class="stat-label">Отправлено на ПК</div>
+      <div id="txVal" class="stat-val">0</div>
+      <div id="txSub" class="stat-sub">0 KB</div>
+    </div>
+    <div class="stat">
+      <div class="stat-label">Аптайм</div>
+      <div id="upVal" class="stat-val">—</div>
+      <div id="pidSub" class="stat-sub">PID —</div>
+    </div>
+    <div class="stat">
+      <div class="stat-label">MediaStore I/O</div>
+      <div id="ioVal" class="stat-val">—</div>
+      <div id="seenSub" class="stat-sub">Контакт: —</div>
+    </div>
+  </div>
+
+  <!-- History -->
+  <div class="card">
+    <div class="sec-head">
+      <div class="sec-title">Последние передачи</div>
+      <span id="histCnt" style="font-size:11px;color:var(--muted)">0</span>
+    </div>
+    <div id="histList" class="hist-list">
+      <div class="empty">Пока пусто — скопируй текст или скриншот</div>
+    </div>
+  </div>
+
+  <!-- Token -->
+  <div class="card">
+    <div class="sec-head">
+      <div class="sec-title">Токен синхронизации</div>
+      <button class="mini-btn" onclick="toggleTokVis()">Показать</button>
+    </div>
+    <div class="row">
+      <input id="tokInput" type="password" placeholder="token">
+      <button class="primary" style="flex:0 0 auto;padding:9px 14px" onclick="saveToken()">Сохранить</button>
+    </div>
+  </div>
+
+  <!-- Logs -->
+  <div class="card">
+    <div class="sec-head">
+      <div class="sec-title">Лог демона</div>
+      <div style="display:flex;gap:6px">
+        <button class="mini-btn" onclick="refreshLogs()">Обновить</button>
+        <button class="mini-btn" onclick="clearLogs()">Очистить</button>
+      </div>
+    </div>
+    <pre id="logBox" class="logbox">Загрузка логов...</pre>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script>
+const CTL = '/data/adb/modules/clipsync/ctl.sh';
+let curState = { running: false, paused: false };
+
+function ksuExec(cmd) {
+  return new Promise((resolve, reject) => {
+    if (typeof ksu === 'undefined' || !ksu.exec) {
+      return reject(new Error('No KSU WebUI bridge'));
+    }
+    const cb = 'ksu_cb_' + Date.now() + '_' + Math.random().toString(36).slice(2);
+    window[cb] = (errno, stdout, stderr) => {
+      delete window[cb];
+      resolve({ errno, stdout: stdout || '', stderr: stderr || '' });
+    };
+    ksu.exec(cmd, '{}', cb);
+  });
+}
+
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(window._tToast);
+  window._tToast = setTimeout(() => el.classList.remove('show'), 2000);
+}
+
+function fmtBytes(b) {
+  if (!b) return '0 B';
+  if (b < 1024) return b + ' B';
+  if (b < 1024 * 1024) return (b / 1024).toFixed(1) + ' KB';
+  return (b / (1024 * 1024)).toFixed(2) + ' MB';
+}
+
+function fmtUptime(s) {
+  if (s == null || s < 0) return '—';
+  if (s < 60) return s + 'с';
+  if (s < 3600) return Math.floor(s / 60) + 'м ' + (s % 60) + 'с';
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return h + 'ч ' + m + 'м';
+}
+
+function fmtTime(ts) {
+  if (!ts) return '';
+  const d = new Date(ts * 1000);
+  return d.toTimeString().slice(0, 8);
+}
+
+function esc(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({
+    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+  }[c]));
+}
+
+function renderStatus(st) {
+  curState = st;
+  const dot = document.getElementById('dot');
+  const title = document.getElementById('stTitle');
+  const sub = document.getElementById('stSub');
+  const pill = document.getElementById('stPill');
+  const btnPower = document.getElementById('btnPower');
+  const btnPause = document.getElementById('btnPause');
+  const btnShots = document.getElementById('btnShots');
+
+  dot.className = 'dot';
+  pill.className = 'pill';
+
+  if (!st.running) {
+    title.textContent = 'Остановлен';
+    sub.textContent = 'Демон не запущен';
+    pill.textContent = 'OFF';
+    pill.classList.add('err');
+    btnPower.textContent = 'Запустить';
+    btnPower.className = 'success';
+    btnPause.disabled = true;
+    btnPause.textContent = 'Пауза';
+    btnShots.disabled = true;
+  } else {
+    btnPower.textContent = 'Остановить';
+    btnPower.className = 'danger';
+    btnPause.disabled = false;
+    btnShots.disabled = false;
+    const shotsOn = st.autoScreenshots !== false;
+    btnShots.textContent = shotsOn ? 'Скрины: ВКЛ' : 'Скрины: ВЫКЛ';
+    btnShots.className = shotsOn ? 'primary' : '';
+
+    if (st.paused) {
+      dot.classList.add('warn');
+      title.textContent = 'На паузе';
+      sub.textContent = st.peerIp ? ('ПК: ' + st.peerIp + ':' + st.peerPort) : 'Синхронизация приостановлена';
+      pill.textContent = 'PAUSED';
+      pill.classList.add('warn');
+      btnPause.textContent = 'Продолжить';
+      btnPause.className = 'primary';
+    } else if (st.peerIp && st.peerReachable) {
+      dot.classList.add('ok');
+      title.textContent = 'Подключён к ПК';
+      sub.textContent = st.peerIp + ':' + st.peerPort;
+      pill.textContent = 'ONLINE';
+      pill.classList.add('ok');
+      btnPause.textContent = 'Пауза';
+      btnPause.className = '';
+    } else if (st.peerIp) {
+      dot.classList.add('warn');
+      title.textContent = 'ПК не отвечает';
+      sub.textContent = 'Последний IP: ' + st.peerIp + ':' + st.peerPort;
+      pill.textContent = 'RETRY';
+      pill.classList.add('warn');
+      btnPause.textContent = 'Пауза';
+      btnPause.className = '';
+    } else {
+      dot.classList.add('warn');
+      title.textContent = 'Поиск ПК в Wi-Fi...';
+      sub.textContent = 'Ожидание UDP-маяка :45890';
+      pill.textContent = 'SCAN';
+      pill.classList.add('warn');
+      btnPause.textContent = 'Пауза';
+      btnPause.className = '';
+    }
+  }
+
+  document.getElementById('rxVal').textContent = st.rxCount || 0;
+  document.getElementById('rxSub').textContent = fmtBytes(st.rxBytes || 0);
+  document.getElementById('txVal').textContent = st.txCount || 0;
+  document.getElementById('txSub').textContent = fmtBytes(st.txBytes || 0);
+  document.getElementById('upVal').textContent = st.running ? fmtUptime(st.uptimeSec) : '—';
+  document.getElementById('pidSub').textContent = st.pid ? ('PID ' + st.pid) : 'PID —';
+  document.getElementById('ioVal').textContent = st.running ? (st.binderFastIo ? 'Binder' : 'CLI') : '—';
+  document.getElementById('seenSub').textContent = (st.lastSeenAgoSec != null && st.lastSeenAgoSec >= 0)
+    ? ('Контакт: ' + st.lastSeenAgoSec + 'с назад') : 'Контакт: —';
+
+  const hist = st.history || [];
+  document.getElementById('histCnt').textContent = hist.length;
+  const list = document.getElementById('histList');
+  if (!hist.length) {
+    list.innerHTML = '<div class="empty">Пока пусто — скопируй текст или скриншот</div>';
+  } else {
+    list.innerHTML = hist.map(item => {
+      const dirBadge = item.dir === 'rx'
+        ? '<span class="badge rx">↓ ПК</span>'
+        : '<span class="badge tx">↑ ТЕЛ</span>';
+      const typeLabel = item.type === 'image' ? 'IMG' : (item.type === 'file' ? 'FILE' : 'TXT');
+      return `<div class="hist-item">
+        ${dirBadge}
+        <span class="badge type">${typeLabel}</span>
+        <div class="hist-body">
+          <div class="hist-prev">${esc(item.preview || '(empty)')}</div>
+          <div class="hist-meta">${fmtBytes(item.size)} · ${fmtTime(item.ts)}</div>
+        </div>
+      </div>`;
+    }).join('');
+  }
+}
+
+async function refreshStatus() {
+  try {
+    const res = await ksuExec(`${CTL} status`);
+    const txt = res.stdout.trim();
+    if (txt.startsWith('{')) {
+      renderStatus(JSON.parse(txt));
+    }
+  } catch (e) {
+    document.getElementById('stTitle').textContent = 'Нет доступа к KSU';
+    document.getElementById('stSub').textContent = String(e.message || e);
+  }
+}
+
+async function refreshLogs() {
+  try {
+    const res = await ksuExec(`${CTL} logs`);
+    const box = document.getElementById('logBox');
+    box.textContent = res.stdout.trim() || '(лог пуст)';
+    box.scrollTop = box.scrollHeight;
+  } catch (e) {}
+}
+
+async function clearLogs() {
+  await ksuExec(`${CTL} clear-logs`);
+  toast('Лог очищен');
+  refreshLogs();
+}
+
+async function loadToken() {
+  try {
+    const res = await ksuExec(`${CTL} get-token`);
+    document.getElementById('tokInput').value = res.stdout.trim();
+  } catch (e) {}
+}
+
+function toggleTokVis() {
+  const inp = document.getElementById('tokInput');
+  inp.type = inp.type === 'password' ? 'text' : 'password';
+}
+
+async function saveToken() {
+  const val = document.getElementById('tokInput').value.trim();
+  if (!val) return toast('Токен не может быть пустым');
+  const safe = val.replace(/[^a-zA-Z0-9._-]/g, '');
+  await ksuExec(`${CTL} set-token '${safe}'`);
+  toast('Токен сохранён, демон перезапущен');
+  setTimeout(refreshStatus, 800);
+}
+
+async function doAction(act, msg) {
+  await ksuExec(`${CTL} ${act}`);
+  toast(msg);
+  setTimeout(() => { refreshStatus(); refreshLogs(); }, 500);
+}
+
+async function togglePower() {
+  if (curState.running) await doAction('stop', 'ClipSync остановлен');
+  else await doAction('start', 'ClipSync запущен');
+}
+
+async function togglePause() {
+  if (curState.paused) await doAction('resume', 'Синхронизация возобновлена');
+  else await doAction('pause', 'Синхронизация на паузе');
+}
+
+async function toggleAutoShots() {
+  if (curState.autoScreenshots !== false) await doAction('autoscreenshot-off', 'Авто-отправка скриншотов выключена');
+  else await doAction('autoscreenshot-on', 'Авто-отправка скриншотов включена');
+}
+
+loadToken();
+refreshStatus();
+refreshLogs();
+setInterval(refreshStatus, 2000);
+setInterval(refreshLogs, 5000);
+</script>
+</body>
+</html>
