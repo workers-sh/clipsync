@@ -20,27 +20,27 @@ import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 
 public class ClipSyncAndroid {
-    private static final int HTTP_PORT = 45891;
     private static final int DISC_PORT = 45890;
     private static final int CTL_PORT = 45892;
-    private static final int MAX_BYTES = 25 * 1024 * 1024; // 25 MB
-    private static final String DEVICE_ID = "phone";
+    private static final int MAX_BYTES = ClipProto.MAX_BYTES;
+    private static final int MAX_LOG_BYTES = 512 * 1024;
+    private static final int MAX_PEERS = 8;
     private static final String CALLING_PKG = "com.android.shell";
 
-    private static String TOKEN = "clipsync-local-secret";
-    private static String STATE_DIR = "/data/local/tmp";
-    private static String PEER_CACHE_FILE = "/data/local/tmp/clipsync_peer";
-    private static String STATUS_FILE = "/data/local/tmp/clipsync_status.json";
+    private static final Object LOG_LOCK = new Object();
+    private static File stateDir = new File("/data/local/tmp/clipsync");
+    private static ClipProto proto;
+    private static String ctlKey;
 
-    private static final AtomicReference<String> peerIp = new AtomicReference<>(null);
-    private static volatile int peerPort = HTTP_PORT;
+    private static final ConcurrentHashMap<String, ClipPeer> peers = new ConcurrentHashMap<>();
+    /** Address of a computer that runs with another token, and when we last heard it. */
+    private static volatile String strangerIp;
+    private static volatile long strangerSeenMs;
     private static volatile boolean paused = false;
     private static volatile boolean autoScreenshots = true;
-    private static volatile boolean peerReachable = false;
-    private static volatile long lastSeenMs = 0;
+    private static volatile boolean skipSensitive = false;
     private static final long startTimeMs = System.currentTimeMillis();
     private static FileObserver screenshotObserver;
 
@@ -50,7 +50,6 @@ public class ClipSyncAndroid {
     private static final AtomicLong rxBytes = new AtomicLong(0);
 
     private static final ConcurrentHashMap<String, Long> recentFromPeer = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<String, Long> recentToPeer = new ConcurrentHashMap<>();
     private static final LinkedList<String> historyJson = new LinkedList<>();
 
     private static Object iClipboard;
@@ -63,29 +62,35 @@ public class ClipSyncAndroid {
     private static Object iPowerManager;
     private static Method mIsInteractive;
     private static final IBinder providerToken = new Binder();
-    private static AttributionSource attributionSource;
+    /** An AttributionSource; that class exists only since Android 12. */
+    private static Object attributionSource;
     private static final ConcurrentHashMap<String, Object> providerCache = new ConcurrentHashMap<>();
 
     private static final ExecutorService ioPool = Executors.newCachedThreadPool();
 
     public static void main(String[] args) throws Exception {
         for (int i = 0; i < args.length - 1; i++) {
-            if ("--token".equals(args[i])) TOKEN = args[i + 1];
-            else if ("--state-dir".equals(args[i])) STATE_DIR = args[i + 1];
+            if ("--state-dir".equals(args[i])) stateDir = new File(args[i + 1]);
         }
-        File sd = new File(STATE_DIR);
-        if (!sd.exists()) sd.mkdirs();
-        PEER_CACHE_FILE = new File(sd, "peer.txt").getAbsolutePath();
-        STATUS_FILE = new File(sd, "status.json").getAbsolutePath();
+        stateDir.mkdirs();
+        // The token comes in a private file, because arguments show up in the process list.
+        String token = readFile("token").trim();
+        if (token.length() < 16) {
+            log("No valid token in " + stateDir + "/token");
+            System.exit(2);
+        }
+        proto = new ClipProto(token);
+        ctlKey = ClipProto.hex(ClipProto.random(16));
+        writeFile("ctl.key", ctlKey);
+        loadSettings();
 
-        log("ClipSync Android starting (UDP :" + DISC_PORT + ", CTL :" + CTL_PORT + ", state=" + STATE_DIR + ")");
+        log("ClipSync Android starting (UDP :" + DISC_PORT + ", CTL :" + CTL_PORT + ")");
         Looper.prepareMainLooper();
 
         initClipboardService();
         startLocalControlServer();
-        startDiscoveryListener();
-        startLongPollPuller();
-        startStatusHeartbeat();
+        loadPeers();
+        startDiscovery();
         startDailyCleanup();
         registerClipboardListener();
         startScreenshotWatcher();
@@ -95,8 +100,54 @@ public class ClipSyncAndroid {
     }
 
     private static void log(String s) {
-        System.err.println("[ClipSync] " + s);
-        System.err.flush();
+        // Callers may hold other locks, so this one must stay innermost.
+        synchronized (LOG_LOCK) {
+            // The log is opened for appending, so it can be emptied while in use.
+            File f = new File(stateDir, "clipsync.log");
+            if (f.length() > MAX_LOG_BYTES) {
+                try {
+                    new FileOutputStream(f).close();
+                } catch (IOException ignored) {}
+            }
+            System.err.println("[ClipSync] " + s);
+            System.err.flush();
+        }
+    }
+
+    private static String readFile(String name) {
+        try (InputStream in = new FileInputStream(new File(stateDir, name))) {
+            byte[] data = ClipPeer.readAtMost(in, 64 * 1024);
+            return data == null ? "" : new String(data, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    /** Replaces a file in one step, so readers never see half of it. */
+    private static synchronized void writeFile(String name, String text) {
+        File tmp = new File(stateDir, name + ".tmp");
+        tmp.delete();
+        try {
+            tmp.createNewFile();
+            tmp.setReadable(false, false);
+            tmp.setReadable(true, true);
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(text.getBytes(StandardCharsets.UTF_8));
+            }
+            if (!tmp.renameTo(new File(stateDir, name))) throw new IOException("rename failed");
+        } catch (IOException e) {
+            log("Cannot write " + name + ": " + e);
+        }
+    }
+
+    private static void loadSettings() {
+        String s = readFile("settings");
+        autoScreenshots = !s.contains("autoScreenshots=false");
+        skipSensitive = s.contains("skipSensitive=true");
+    }
+
+    private static void saveSettings() {
+        writeFile("settings", "autoScreenshots=" + autoScreenshots + "\nskipSensitive=" + skipSensitive + "\n");
     }
 
     private static String jsonEsc(String s) {
@@ -131,8 +182,6 @@ public class ClipSyncAndroid {
     private static String buildStatusJson() {
         long now = System.currentTimeMillis();
         long uptime = (now - startTimeMs) / 1000;
-        long lastAgo = lastSeenMs > 0 ? Math.max(0, (now - lastSeenMs) / 1000) : -1;
-        String ip = peerIp.get();
         StringBuilder sb = new StringBuilder(1024);
         sb.append("{");
         sb.append("\"running\":true,");
@@ -140,10 +189,22 @@ public class ClipSyncAndroid {
         sb.append("\"uptimeSec\":").append(uptime).append(",");
         sb.append("\"paused\":").append(paused).append(",");
         sb.append("\"autoScreenshots\":").append(autoScreenshots).append(",");
-        sb.append("\"peerIp\":").append(ip == null ? "null" : ("\"" + jsonEsc(ip) + "\"")).append(",");
-        sb.append("\"peerPort\":").append(peerPort).append(",");
-        sb.append("\"peerReachable\":").append(peerReachable).append(",");
-        sb.append("\"lastSeenAgoSec\":").append(lastAgo).append(",");
+        sb.append("\"skipSensitive\":").append(skipSensitive).append(",");
+        String stranger = ClipPeer.nowMs() - strangerSeenMs < 15_000 ? strangerIp : null;
+        sb.append("\"strangerIp\":").append(stranger == null ? "null" : "\"" + jsonEsc(stranger) + "\"").append(",");
+        sb.append("\"peers\":[");
+        String sep = "";
+        for (ClipPeer p : peers.values()) {
+            long ago = p.lastSeenMs < 0 ? -1 : (ClipPeer.nowMs() - p.lastSeenMs) / 1000;
+            sb.append(sep).append("{\"id\":\"").append(jsonEsc(p.id))
+                    .append("\",\"ip\":\"").append(jsonEsc(p.ip))
+                    .append("\",\"port\":").append(p.port)
+                    .append(",\"reachable\":").append(p.reachable)
+                    .append(",\"wrongToken\":").append(p.wrongToken)
+                    .append(",\"lastSeenAgoSec\":").append(ago).append("}");
+            sep = ",";
+        }
+        sb.append("],");
         sb.append("\"txCount\":").append(txCount.get()).append(",");
         sb.append("\"rxCount\":").append(rxCount.get()).append(",");
         sb.append("\"txBytes\":").append(txBytes.get()).append(",");
@@ -162,26 +223,8 @@ public class ClipSyncAndroid {
         return sb.toString();
     }
 
-    private static synchronized void writeStatusJson() {
-        try {
-            File tmp = new File(STATUS_FILE + ".tmp");
-            File dst = new File(STATUS_FILE);
-            try (FileOutputStream fos = new FileOutputStream(tmp)) {
-                fos.write(buildStatusJson().getBytes(StandardCharsets.UTF_8));
-            }
-            tmp.renameTo(dst);
-        } catch (Exception ignored) {}
-    }
-
-    private static void startStatusHeartbeat() {
-        ioPool.execute(() -> {
-            while (true) {
-                try {
-                    Thread.sleep(5000);
-                    writeStatusJson();
-                } catch (InterruptedException ignored) {}
-            }
-        });
+    private static void writeStatusJson() {
+        writeFile("status.json", buildStatusJson());
     }
 
     private static void startDailyCleanup() {
@@ -217,14 +260,14 @@ public class ClipSyncAndroid {
                         Bundle extras = new Bundle();
                         if (maxAgeSec > 0) {
                             extras.putString("android:query-arg-sql-selection",
-                                    "(relative_path LIKE ? OR relative_path LIKE ?) AND date_modified < ?");
+                                    "(relative_path=? OR relative_path=?) AND date_modified < ?");
                             extras.putStringArray("android:query-arg-sql-selection-args",
-                                    new String[]{"%.clipsync%", "%ClipSync%", String.valueOf(cutoffSec)});
+                                    new String[]{".clipsync/", "Download/ClipSync/", String.valueOf(cutoffSec)});
                         } else {
                             extras.putString("android:query-arg-sql-selection",
-                                    "relative_path LIKE ? OR relative_path LIKE ?");
+                                    "relative_path=? OR relative_path=?");
                             extras.putStringArray("android:query-arg-sql-selection-args",
-                                    new String[]{"%.clipsync%", "%ClipSync%"});
+                                    new String[]{".clipsync/", "Download/ClipSync/"});
                         }
                         Object res = mDelete.invoke(provider, attributionSource, Uri.parse(col), extras);
                         if (res instanceof Integer) total += (Integer) res;
@@ -254,67 +297,95 @@ public class ClipSyncAndroid {
     }
 
     private static void startLocalControlServer() {
-        ioPool.execute(() -> {
+        Semaphore slots = new Semaphore(8);
+        forever("Control server", () -> {
             try (ServerSocket ss = new ServerSocket()) {
                 ss.setReuseAddress(true);
                 ss.bind(new InetSocketAddress("127.0.0.1", CTL_PORT));
                 log("Local control API listening on 127.0.0.1:" + CTL_PORT);
                 while (true) {
                     Socket s = ss.accept();
-                    ioPool.execute(() -> handleControlClient(s));
+                    if (!slots.tryAcquire()) {
+                        s.close();
+                        continue;
+                    }
+                    ioPool.execute(() -> {
+                        try {
+                            handleControlClient(s);
+                        } finally {
+                            slots.release();
+                        }
+                    });
                 }
-            } catch (Exception e) {
-                log("Local control server error: " + e);
             }
         });
+    }
+
+    private interface Body {
+        void run() throws Exception;
+    }
+
+    /** Restarts a service loop when it fails, for example because the port is still taken. */
+    private static void forever(String name, Body body) {
+        ioPool.execute(() -> {
+            while (true) {
+                try {
+                    body.run();
+                } catch (Exception e) {
+                    log(name + " error: " + e);
+                }
+                try { Thread.sleep(3000); } catch (InterruptedException ignored) {}
+            }
+        });
+    }
+
+    /** Any app on the phone, and any web page, can reach this port: only the key holder may use it. */
+    private static boolean isAuthorized(String[] head) {
+        if (!head[0].startsWith("POST ")) return false;
+        for (String line : head) {
+            if (line.startsWith("X-Clip-Ctl: ")) {
+                return MessageDigest.isEqual(ClipProto.utf8(line.substring(12).trim()), ClipProto.utf8(ctlKey));
+            }
+        }
+        return false;
     }
 
     private static void handleControlClient(Socket s) {
         try (Socket sock = s) {
             sock.setSoTimeout(3000);
-            BufferedReader br = new BufferedReader(new InputStreamReader(sock.getInputStream(), StandardCharsets.UTF_8));
-            String line = br.readLine();
-            if (line == null) return;
-            String[] parts = line.split(" ");
-            String path = parts.length >= 2 ? parts[1] : "/";
-            while (true) {
-                String h = br.readLine();
-                if (h == null || h.isEmpty()) break;
+            InputStream in = sock.getInputStream();
+            StringBuilder sb = new StringBuilder();
+            while (sb.indexOf("\r\n\r\n") < 0) {
+                int c = in.read();
+                if (c < 0 || sb.length() > 2048) return;
+                sb.append((char) c);
             }
-
-            if (path.startsWith("/pause")) {
-                paused = true;
-                log("Sync paused via control API");
-                writeStatusJson();
-            } else if (path.startsWith("/resume")) {
-                paused = false;
-                log("Sync resumed via control API");
-                writeStatusJson();
-            } else if (path.startsWith("/autoscreenshot/on")) {
-                autoScreenshots = true;
-                log("Auto-screenshots enabled");
-                writeStatusJson();
-            } else if (path.startsWith("/autoscreenshot/off")) {
-                autoScreenshots = false;
-                log("Auto-screenshots disabled");
-                writeStatusJson();
-            } else if (path.startsWith("/rediscover")) {
-                peerIp.set(null);
-                peerReachable = false;
-                new File(PEER_CACHE_FILE).delete();
-                log("Peer cache cleared; rediscovering...");
-                writeStatusJson();
-            } else if (path.startsWith("/cleanup")) {
-                int removed = cleanupOldMedia(0);
-                log("Manual cache cleanup removed " + removed + " item(s)");
+            String[] head = sb.toString().split("\r\n");
+            OutputStream os = sock.getOutputStream();
+            if (!isAuthorized(head)) {
+                os.write(ClipProto.utf8("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+                return;
+            }
+            String path = head[0].split(" ")[1];
+            switch (path) {
+                case "/pause": paused = true; break;
+                case "/resume": paused = false; break;
+                case "/autoscreenshot/on": autoScreenshots = true; saveSettings(); break;
+                case "/autoscreenshot/off": autoScreenshots = false; saveSettings(); break;
+                case "/skipsensitive/on": skipSensitive = true; saveSettings(); break;
+                case "/skipsensitive/off": skipSensitive = false; saveSettings(); break;
+                case "/rediscover": forgetPeers(); break;
+                case "/cleanup": log("Manual cleanup removed " + cleanupOldMedia(0) + " item(s)"); break;
+                default: break;
+            }
+            if (!path.equals("/status")) {
+                log("Control: " + path);
                 writeStatusJson();
             }
 
             byte[] body = buildStatusJson().getBytes(StandardCharsets.UTF_8);
-            OutputStream os = sock.getOutputStream();
-            String resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
-                    + body.length + "\r\nConnection: close\r\n\r\n";
-            os.write(resp.getBytes(StandardCharsets.UTF_8));
+            os.write(ClipProto.utf8("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                    + body.length + "\r\nConnection: close\r\n\r\n"));
             os.write(body);
             os.flush();
         } catch (Exception ignored) {}
@@ -326,12 +397,10 @@ public class ClipSyncAndroid {
         Class<?> stub = Class.forName("android.content.IClipboard$Stub");
         iClipboard = stub.getMethod("asInterface", IBinder.class).invoke(null, binder);
 
-        Class<?> cls = iClipboard.getClass();
-        mGetPrimaryClip = cls.getMethod("getPrimaryClip", String.class, String.class, int.class, int.class);
-        mSetPrimaryClip = cls.getMethod("setPrimaryClip", ClipData.class, String.class, String.class, int.class, int.class);
-        mAddListener = cls.getMethod("addPrimaryClipChangedListener",
-                IOnPrimaryClipChangedListener.class, String.class, String.class, int.class, int.class);
-        log("Connected to IClipboard (Android 17 5-arg API)");
+        mGetPrimaryClip = clipboardMethod("getPrimaryClip");
+        mSetPrimaryClip = clipboardMethod("setPrimaryClip");
+        mAddListener = clipboardMethod("addPrimaryClipChangedListener");
+        log("Connected to IClipboard (" + mGetPrimaryClip.getParameterCount() + "-argument API)");
 
         try {
             attributionSource = new AttributionSource.Builder(Process.myUid())
@@ -343,7 +412,8 @@ public class ClipSyncAndroid {
             mGetContentProviderExternal = iActivityManager.getClass().getMethod(
                     "getContentProviderExternal", String.class, int.class, IBinder.class, String.class);
             log("Connected to IActivityManager for direct Binder ContentProvider I/O");
-        } catch (Exception e) {
+        } catch (Exception | LinkageError e) {
+            iActivityManager = null;
             log("Direct ContentProvider init skipped (will use CLI fallback): " + e);
         }
 
@@ -356,6 +426,40 @@ public class ClipSyncAndroid {
         } catch (Exception e) {
             log("IPowerManager init skipped: " + e);
         }
+    }
+
+    private static Method clipboardMethod(String name) throws NoSuchMethodException {
+        for (Method m : iClipboard.getClass().getMethods()) {
+            if (m.getName().equals(name)) return m;
+        }
+        throw new NoSuchMethodException(name);
+    }
+
+    static final class ClipboardArgs {
+        /**
+         * Android 10 to 13 take (package, user), some later builds add an attribution tag, and
+         * Android 14 adds a device id. In every version the package is the first string, the tag
+         * the second and may be null, and user 0 and device 0 are the defaults.
+         */
+        static Object[] build(Class<?>[] types, Object subject) {
+            Object[] args = new Object[types.length];
+            boolean hasPackage = false;
+            for (int i = 0; i < types.length; i++) {
+                if (types[i] == int.class) {
+                    args[i] = 0;
+                } else if (types[i] == String.class) {
+                    args[i] = hasPackage ? null : CALLING_PKG;
+                    hasPackage = true;
+                } else {
+                    args[i] = subject;
+                }
+            }
+            return args;
+        }
+    }
+
+    private static Object callClipboard(Method m, Object subject) throws ReflectiveOperationException {
+        return m.invoke(iClipboard, ClipboardArgs.build(m.getParameterTypes(), subject));
     }
 
     private static boolean isScreenOn() {
@@ -413,7 +517,7 @@ public class ClipSyncAndroid {
                 ioPool.execute(ClipSyncAndroid::onLocalClipboardChanged);
             }
         };
-        mAddListener.invoke(iClipboard, listener, CALLING_PKG, null, 0, 0);
+        callClipboard(mAddListener, listener);
         log("Registered IOnPrimaryClipChangedListener");
     }
 
@@ -439,10 +543,10 @@ public class ClipSyncAndroid {
                         if (!f.exists() || !f.isFile()) return;
                         long len = f.length();
                         if (len <= 0 || len > MAX_BYTES) return;
-                        byte[] bytes = readAll(new FileInputStream(f));
+                        byte[] bytes = readFileBytes(f);
                         if (bytes.length > 0 && bytes.length <= MAX_BYTES) {
                             log("Auto-screenshot detected: " + path + " (" + (bytes.length / 1024) + " KB)");
-                            pushToPeer("image", mime, path, bytes, "Screenshot: " + path);
+                            pushToPeers("image", mime, path, bytes, "Screenshot: " + path);
                         }
                     } catch (Exception e) {
                         log("Auto-screenshot read error: " + e);
@@ -457,11 +561,24 @@ public class ClipSyncAndroid {
     private static void onLocalClipboardChanged() {
         if (paused) return;
         try {
-            ClipData clip = (ClipData) mGetPrimaryClip.invoke(iClipboard, CALLING_PKG, null, 0, 0);
+            ClipData clip = (ClipData) callClipboard(mGetPrimaryClip, null);
             if (clip == null || clip.getItemCount() == 0) return;
 
             ClipData.Item item = clip.getItemAt(0);
             ClipDescription desc = clip.getDescription();
+            if (skipSensitive && desc != null && desc.getExtras() != null
+                    && desc.getExtras().getBoolean("android.content.extra.IS_SENSITIVE")) {
+                log("Not sent: marked as sensitive");
+                return;
+            }
+            if (clip.getItemCount() > 1) {
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    if (clip.getItemAt(i).getUri() != null) {
+                        log("Not sent: several files were copied at once");
+                        return;
+                    }
+                }
+            }
 
             // 1. Check URI (image/screenshot/video/file)
             Uri uri = item.getUri();
@@ -472,7 +589,7 @@ public class ClipSyncAndroid {
                     String ctype = mime.startsWith("image/") ? "image" : "file";
                     String ext = extForMime(mime);
                     String name = "phone_" + (System.currentTimeMillis() / 1000) + "." + ext;
-                    pushToPeer(ctype, mime, name, bytes, name);
+                    pushToPeers(ctype, mime, name, bytes, name);
                     return;
                 }
             }
@@ -484,7 +601,7 @@ public class ClipSyncAndroid {
                 if (!text.isEmpty()) {
                     byte[] data = text.getBytes(StandardCharsets.UTF_8);
                     if (data.length <= MAX_BYTES) {
-                        pushToPeer("text", "text/plain", "clip.txt", data, text);
+                        pushToPeers("text", "text/plain", "clip.txt", data, text);
                     }
                 }
             }
@@ -498,7 +615,7 @@ public class ClipSyncAndroid {
             if ("file".equals(uri.getScheme())) {
                 File f = new File(uri.getPath());
                 if (f.exists() && f.length() <= MAX_BYTES) {
-                    return readAll(new FileInputStream(f));
+                    return readFileBytes(f);
                 }
             } else if ("content".equals(uri.getScheme())) {
                 String auth = uri.getAuthority();
@@ -512,7 +629,7 @@ public class ClipSyncAndroid {
                                         provider, attributionSource, uri, "r", null);
                                 if (pfd != null) {
                                     try (InputStream is = new ParcelFileDescriptor.AutoCloseInputStream(pfd)) {
-                                        byte[] data = readAllLimited(is, MAX_BYTES);
+                                        byte[] data = ClipPeer.readAtMost(is, MAX_BYTES);
                                         if (data != null && data.length > 0) return data;
                                     }
                                 }
@@ -524,7 +641,7 @@ public class ClipSyncAndroid {
                     }
                 }
                 java.lang.Process p = new ProcessBuilder("content", "read", "--uri", uri.toString()).start();
-                byte[] data = readAllLimited(p.getInputStream(), MAX_BYTES);
+                byte[] data = ClipPeer.readAtMost(p.getInputStream(), MAX_BYTES);
                 p.waitFor();
                 if (p.exitValue() == 0 && data != null && data.length > 0) {
                     return data;
@@ -536,214 +653,188 @@ public class ClipSyncAndroid {
         return null;
     }
 
-    private static void pushToPeer(String type, String mime, String name, byte[] data, String preview) {
-        String hash = sha256Hex(data);
-        if (isRecent(recentFromPeer, hash)) return;
-        markRecent(recentToPeer, hash);
-        String ip = peerIp.get();
-        if (ip == null) return;
+    private static void pushToPeers(String type, String mime, String name, byte[] data, String preview) {
+        if (paused || isRecent(recentFromPeer, ClipProto.sha256Hex(data))) return;
+        ClipPeer.Item item = new ClipPeer.Item(type, mime, name, data, preview);
+        for (ClipPeer p : peers.values()) p.offer(item);
+    }
 
-        HttpURLConnection conn = null;
-        try {
-            URL url = new URL("http://" + ip + ":" + peerPort + "/clip");
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setConnectTimeout(4000);
-            conn.setReadTimeout(60000);
-            conn.setRequestMethod("POST");
-            conn.setDoOutput(true);
-            conn.setFixedLengthStreamingMode(data.length);
-            conn.setRequestProperty("X-Clip-Token", TOKEN);
-            conn.setRequestProperty("X-Clip-Type", type);
-            conn.setRequestProperty("X-Clip-Mime", mime);
-            conn.setRequestProperty("X-Clip-Name", name);
-            conn.setRequestProperty("X-Clip-Hash", hash);
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(data);
+    // MARK: - Computers
+
+    private static final ClipPeer.Host PEER_HOST = new ClipPeer.Host() {
+        private long screenOffSince = -1;
+
+        @Override
+        public boolean isPaused() {
+            return paused;
+        }
+
+        /** Stops polling after 15 s with the screen off; the latest clip arrives on wake-up. */
+        @Override
+        public synchronized boolean isAwake() {
+            if (isScreenOn()) {
+                screenOffSince = -1;
+                return true;
             }
-            int code = conn.getResponseCode();
-            if (code == 200) {
-                peerReachable = true;
-                lastSeenMs = System.currentTimeMillis();
-                txCount.incrementAndGet();
-                txBytes.addAndGet(data.length);
-                recordHistory("tx", type, data.length, preview);
-                log("Pushed " + type + " (" + data.length + " bytes) -> " + ip);
-            }
-        } catch (Exception e) {
-            peerReachable = false;
+            if (screenOffSince < 0) screenOffSince = ClipPeer.nowMs();
+            return ClipPeer.nowMs() - screenOffSince < 15_000;
+        }
+
+        @Override
+        public void onClip(ClipPeer peer, String type, String mime, String name, byte[] data) {
+            if (data.length == 0) return;
+            String safeName = new File(name).getName().replaceAll("[^a-zA-Z0-9._ -]", "_").trim();
+            if (safeName.isEmpty() || safeName.equals(".") || safeName.equals("..")) safeName = "clip.bin";
+            markRecent(recentFromPeer, ClipProto.sha256Hex(data));
+            applyIncomingClip(type, mime, safeName, data, peer.id);
+        }
+
+        @Override
+        public void onSent(ClipPeer peer, ClipPeer.Item item) {
+            txCount.incrementAndGet();
+            txBytes.addAndGet(item.data.length);
+            recordHistory("tx", item.type, item.data.length, item.preview);
+            log("Pushed " + item.type + " (" + item.data.length + " bytes) -> " + peer.id);
+        }
+
+        @Override
+        public void onStatus(ClipPeer peer) {
             writeStatusJson();
-            log("Push failed to " + ip + ": " + e.getMessage());
-        } finally {
-            if (conn != null) conn.disconnect();
+        }
+
+        @Override
+        public void log(String s) {
+            ClipSyncAndroid.log(s);
+        }
+    };
+
+    private static synchronized void addPeer(String id, String ip, int port) {
+        ClipPeer known = peers.get(id);
+        if (known != null) {
+            if (known.ip.equals(ip) && known.port == port) return;
+            known.moveTo(ip, port);
+        } else {
+            if (peers.size() >= MAX_PEERS) {
+                // Make room by forgetting a computer that is gone.
+                for (ClipPeer p : peers.values()) {
+                    if (!p.reachable) {
+                        peers.remove(p.id);
+                        p.close();
+                        break;
+                    }
+                }
+                if (peers.size() >= MAX_PEERS) return;
+            }
+            ClipPeer p = new ClipPeer(id, ip, port, proto, PEER_HOST);
+            peers.put(id, p);
+            p.start();
+        }
+        log("Computer " + id + " is at " + ip + ":" + port);
+        savePeers();
+        writeStatusJson();
+    }
+
+    private static synchronized void forgetPeers() {
+        for (ClipPeer p : peers.values()) p.close();
+        peers.clear();
+        savePeers();
+    }
+
+    private static void savePeers() {
+        StringBuilder sb = new StringBuilder();
+        for (ClipPeer p : peers.values()) {
+            sb.append(p.ip).append(' ').append(p.port).append(' ').append(p.id).append('\n');
+        }
+        writeFile("peers", sb.toString());
+    }
+
+    private static void loadPeers() {
+        for (String line : readFile("peers").split("\n")) {
+            String[] f = line.split(" ", 3);
+            if (f.length != 3) continue;
+            try {
+                addPeer(f[2], f[0], Integer.parseInt(f[1]));
+            } catch (NumberFormatException ignored) {}
         }
     }
 
-    private static void startDiscoveryListener() {
-        try {
-            File f = new File(PEER_CACHE_FILE);
-            if (f.exists()) {
-                String cached = new String(readAll(new FileInputStream(f)), StandardCharsets.UTF_8).trim();
-                if (!cached.isEmpty()) {
-                    peerIp.set(cached);
-                    log("Loaded cached desktop peer: " + cached + ":" + peerPort);
-                }
-            }
-        } catch (Exception ignored) {}
+    private static boolean needsProbe() {
+        for (ClipPeer p : peers.values()) {
+            if (p.reachable) return false;
+        }
+        return true;
+    }
 
-        ioPool.execute(() -> {
+    /**
+     * A computer is trusted only when it answers our own random probe. Beacons merely hint
+     * where to probe, so a recorded beacon cannot redirect clips to another address.
+     */
+    private static void startDiscovery() {
+        forever("Discovery", () -> {
             try (DatagramSocket sock = new DatagramSocket(null)) {
                 sock.setReuseAddress(true);
                 sock.setBroadcast(true);
                 sock.setSoTimeout(3000);
                 sock.bind(new InetSocketAddress(DISC_PORT));
                 byte[] buf = new byte[1024];
-                byte[] probe = ("{\"discover\":true,\"token\":\"" + TOKEN + "\"}").getBytes(StandardCharsets.UTF_8);
-                long lastProbe = 0;
+                byte[] nonce = ClipProto.random(ClipProto.DISC_NONCE_LEN);
+                byte[] oldNonce = nonce;
+                long nonceMadeMs = ClipPeer.nowMs();
+                long lastProbeMs = nonceMadeMs - 10_000;
                 while (true) {
-                    long now = System.currentTimeMillis();
-                    if ((peerIp.get() == null || !peerReachable) && now - lastProbe > 4000) {
-                        lastProbe = now;
-                        try {
-                            sock.send(new DatagramPacket(probe, probe.length, InetAddress.getByName("255.255.255.255"), DISC_PORT));
-                        } catch (Exception ignored) {}
+                    long now = ClipPeer.nowMs();
+                    if (now - nonceMadeMs > 10_000) {
+                        oldNonce = nonce;
+                        nonce = ClipProto.random(ClipProto.DISC_NONCE_LEN);
+                        nonceMadeMs = now;
                     }
+                    if (needsProbe() && now - lastProbeMs > 4000) {
+                        lastProbeMs = now;
+                        sendProbe(sock, nonce, InetAddress.getByName("255.255.255.255"), DISC_PORT);
+                    }
+                    DatagramPacket pkt = new DatagramPacket(buf, buf.length);
                     try {
-                        DatagramPacket pkt = new DatagramPacket(buf, buf.length);
                         sock.receive(pkt);
-                        String s = new String(pkt.getData(), 0, pkt.getLength(), StandardCharsets.UTF_8);
-                        if (s.contains("\"token\":\"" + TOKEN + "\"") && !s.contains("\"id\":\"" + DEVICE_ID + "\"") && !s.contains("\"discover\":true")) {
-                            String ip = pkt.getAddress().getHostAddress();
-                            String prev = peerIp.getAndSet(ip);
-                            if (!ip.equals(prev)) {
-                                log("Discovered desktop peer: " + ip + ":" + peerPort);
-                                try (FileOutputStream fos = new FileOutputStream(PEER_CACHE_FILE)) {
-                                    fos.write(ip.getBytes(StandardCharsets.UTF_8));
-                                } catch (Exception ignored) {}
-                                writeStatusJson();
-                            }
+                    } catch (SocketTimeoutException e) {
+                        continue;
+                    }
+                    String ip = pkt.getAddress().getHostAddress();
+                    ClipProto.Announce a = proto.parseAnnounce(buf, pkt.getLength());
+                    if (a == null) {
+                        if (ClipProto.looksLikeBeacon(buf, pkt.getLength())) {
+                            strangerIp = ip;
+                            strangerSeenMs = ClipPeer.nowMs();
                         }
-                    } catch (SocketTimeoutException ignored) {}
-                }
-            } catch (Exception e) {
-                log("UDP listener error: " + e);
-            }
-        });
-    }
-
-    private static void startLongPollPuller() {
-        ioPool.execute(() -> {
-            long lastPulledSeq = 0;
-            boolean needsInitSync = true;
-            long screenOffSince = 0;
-            while (true) {
-                if (paused) {
-                    try { Thread.sleep(500); } catch (InterruptedException ignored) {}
-                    continue;
-                }
-                // Sleep-aware mode: if screen is off > 15s, pause polling until phone wakes up
-                // Upon wake-up, next /pull fetches ONLY the single latest clip from Mac
-                if (!isScreenOn()) {
-                    long now = System.currentTimeMillis();
-                    if (screenOffSince == 0) screenOffSince = now;
-                    if (now - screenOffSince > 15000) {
-                        try { Thread.sleep(1500); } catch (InterruptedException ignored) {}
-                        continue;
-                    }
-                } else {
-                    screenOffSince = 0;
-                }
-                String ip = peerIp.get();
-                if (ip == null) {
-                    peerReachable = false;
-                    try { Thread.sleep(1000); } catch (InterruptedException ignored) {}
-                    continue;
-                }
-                HttpURLConnection conn = null;
-                try {
-                    URL url = new URL("http://" + ip + ":" + peerPort + "/pull");
-                    conn = (HttpURLConnection) url.openConnection();
-                    conn.setConnectTimeout(4000);
-                    conn.setReadTimeout(65000);
-                    conn.setRequestMethod("GET");
-                    conn.setRequestProperty("X-Clip-Token", TOKEN);
-                    if (needsInitSync) {
-                        conn.setRequestProperty("X-Clip-Init", "1");
-                    } else {
-                        conn.setRequestProperty("X-Clip-Since-Seq", String.valueOf(lastPulledSeq));
-                    }
-
-                    int code = conn.getResponseCode();
-                    if (code == 204) {
-                        if (needsInitSync) {
-                            String seqHdr = conn.getHeaderField("X-Clip-Seq");
-                            if (seqHdr != null) {
-                                try { lastPulledSeq = Long.parseLong(seqHdr.trim()); } catch (NumberFormatException ignored) {}
-                            }
-                            needsInitSync = false;
-                            log("Initial seq synced at #" + lastPulledSeq + " (skipped stale clipboard)");
+                    } else if (!a.isReply) {
+                        ClipPeer known = peers.get(a.id);
+                        if (known == null || !known.ip.equals(ip) || known.port != a.port) {
+                            sendProbe(sock, nonce, pkt.getAddress(), pkt.getPort());
                         }
-                        boolean changed = !peerReachable;
-                        peerReachable = true;
-                        lastSeenMs = System.currentTimeMillis();
-                        if (changed) writeStatusJson();
-                        continue;
+                    } else if (Arrays.equals(a.nonce, nonce) || Arrays.equals(a.nonce, oldNonce)) {
+                        addPeer(a.id, ip, a.port);
                     }
-                    if (code != 200) {
-                        peerReachable = false;
-                        writeStatusJson();
-                        Thread.sleep(2000);
-                        continue;
-                    }
-
-                    peerReachable = true;
-                    lastSeenMs = System.currentTimeMillis();
-
-                    String seqHdr = conn.getHeaderField("X-Clip-Seq");
-                    if (seqHdr != null) {
-                        try { lastPulledSeq = Long.parseLong(seqHdr.trim()); } catch (NumberFormatException ignored) {}
-                    }
-                    String ctype = conn.getHeaderField("X-Clip-Type");
-                    if (ctype == null) ctype = "text";
-                    String mime = conn.getHeaderField("X-Clip-Mime");
-                    if (mime == null) mime = "text/plain";
-                    String rawName = conn.getHeaderField("X-Clip-Name");
-                    if (rawName == null) rawName = "clip.bin";
-                    String safeName = new File(rawName).getName().replaceAll("[^a-zA-Z0-9._ -]", "_").trim();
-                    if (safeName.isEmpty()) safeName = "clip.bin";
-
-                    int contentLen = conn.getContentLength();
-                    byte[] body = readAllLimited(conn.getInputStream(), MAX_BYTES, contentLen);
-                    if (body == null || body.length == 0) continue;
-
-                    String hash = sha256Hex(body);
-                    // Suppress only immediate echo of what phone itself just sent to Mac
-                    if (isRecent(recentToPeer, hash)) continue;
-                    markRecent(recentFromPeer, hash);
-
-                    applyIncomingClip(ctype, mime, safeName, body, ip);
-                } catch (Exception e) {
-                    if (peerReachable) {
-                        peerReachable = false;
-                        writeStatusJson();
-                    }
-                    try { Thread.sleep(2000); } catch (InterruptedException ignored) {}
-                } finally {
-                    if (conn != null) conn.disconnect();
                 }
             }
         });
     }
 
-    private static void applyIncomingClip(String ctype, String mime, String safeName, byte[] body, String remoteIP) {
+    private static void sendProbe(DatagramSocket sock, byte[] nonce, InetAddress to, int port) throws Exception {
+        byte[] probe = proto.probe(nonce);
+        try {
+            sock.send(new DatagramPacket(probe, probe.length, to, port));
+        } catch (IOException ignored) {} // no network right now
+    }
+
+    private static void applyIncomingClip(String ctype, String mime, String safeName, byte[] body, String from) {
         try {
             if ("text".equals(ctype)) {
                 String text = new String(body, StandardCharsets.UTF_8);
                 ClipData cd = ClipData.newPlainText("ClipSync", text);
-                mSetPrimaryClip.invoke(iClipboard, cd, CALLING_PKG, null, 0, 0);
+                callClipboard(mSetPrimaryClip, cd);
                 rxCount.incrementAndGet();
                 rxBytes.addAndGet(body.length);
                 recordHistory("rx", "text", body.length, text);
-                log("Received text (" + text.length() + " chars) from " + remoteIP);
+                log("Received text (" + text.length() + " chars) from " + from);
             } else {
                 boolean isImage = "image".equals(ctype) || mime.startsWith("image/");
                 boolean isVideo = mime.startsWith("video/");
@@ -754,7 +845,7 @@ public class ClipSyncAndroid {
                 if (contentUri != null) {
                     ClipDescription cdDesc = new ClipDescription("ClipSync", new String[]{mime});
                     ClipData cd = new ClipData(cdDesc, new ClipData.Item(contentUri));
-                    mSetPrimaryClip.invoke(iClipboard, cd, CALLING_PKG, null, 0, 0);
+                    callClipboard(mSetPrimaryClip, cd);
                     log("Received " + ctype + " '" + safeName + "' (" + (body.length / 1024) + " KB) -> " + contentUri);
                 } else {
                     File dir = new File("/sdcard/.clipsync");
@@ -897,50 +988,17 @@ public class ClipSyncAndroid {
         return "bin";
     }
 
+    private static byte[] readFileBytes(File f) throws IOException {
+        try (InputStream in = new FileInputStream(f)) {
+            return readAll(in);
+        }
+    }
+
     private static byte[] readAll(InputStream in) throws IOException {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         byte[] buf = new byte[65536];
         int n;
         while ((n = in.read(buf)) > 0) baos.write(buf, 0, n);
         return baos.toByteArray();
-    }
-
-    private static byte[] readAllLimited(InputStream in, int limit) throws IOException {
-        return readAllLimited(in, limit, -1);
-    }
-
-    private static byte[] readAllLimited(InputStream in, int limit, int expectedLen) throws IOException {
-        if (expectedLen > limit) return null;
-        if (expectedLen > 0) {
-            byte[] exact = new byte[expectedLen];
-            int off = 0;
-            while (off < expectedLen) {
-                int n = in.read(exact, off, expectedLen - off);
-                if (n < 0) break;
-                off += n;
-            }
-            return off == expectedLen ? exact : Arrays.copyOf(exact, off);
-        }
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        byte[] buf = new byte[65536];
-        int total = 0, n;
-        while ((n = in.read(buf)) > 0) {
-            total += n;
-            if (total > limit) return null;
-            baos.write(buf, 0, n);
-        }
-        return baos.toByteArray();
-    }
-
-    private static String sha256Hex(byte[] data) {
-        try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            byte[] dig = md.digest(data);
-            StringBuilder sb = new StringBuilder(dig.length * 2);
-            for (byte b : dig) sb.append(String.format("%02x", b));
-            return sb.toString();
-        } catch (Exception e) {
-            return String.valueOf(Arrays.hashCode(data));
-        }
     }
 }

@@ -1,19 +1,39 @@
 #!/system/bin/sh
 MODDIR="${0%/*}"
 STATE_DIR="/data/local/tmp/clipsync"
-DEX_SRC="$MODDIR/clipsync.dex"
-DEX_RUN="$STATE_DIR/clipsync.dex"
 LOG_FILE="$STATE_DIR/clipsync.log"
-STATUS_FILE="$STATE_DIR/status.json"
 TOKEN_FILE="$MODDIR/token.txt"
-STOP_FLAG="$STATE_DIR/manual_stop"
+STOP_FLAG="$MODDIR/manual_stop"
+STOPPED='{"running":false,"paused":false,"peers":[],"history":[]}'
 
-get_token() {
-  if [ -f "$TOKEN_FILE" ]; then
-    tr -d '\r\n ' < "$TOKEN_FILE"
-  else
-    echo "clipsync-local-secret"
+# The daemon runs as "shell" and owns STATE_DIR. Root never writes there itself: through a
+# planted symlink that would let any adb user overwrite system files.
+as_shell() {
+  if [ -z "$SHELL_USER" ]; then
+    if su 2000 -c true >/dev/null 2>&1; then SHELL_USER=2000; else SHELL_USER=shell; fi
   fi
+  su "$SHELL_USER" -c "umask 077; $1"
+}
+
+valid_token() {
+  case "$1" in
+    clipsync-local-secret | *[!a-zA-Z0-9._-]*) return 1 ;;
+  esac
+  [ "${#1}" -ge 16 ]
+}
+
+save_token() {
+  (umask 077; printf '%s\n' "$1" > "$TOKEN_FILE.tmp") && mv -f "$TOKEN_FILE.tmp" "$TOKEN_FILE"
+}
+
+# Prints the token; replaces a missing, short or publicly known one.
+get_token() {
+  TOKEN="$(tr -d '\r\n ' < "$TOKEN_FILE" 2>/dev/null)"
+  if ! valid_token "$TOKEN"; then
+    TOKEN="$(tr -d '\n-' < /proc/sys/kernel/random/uuid)"
+    save_token "$TOKEN"
+  fi
+  echo "$TOKEN"
 }
 
 get_pids() {
@@ -24,8 +44,7 @@ is_running() {
   [ -n "$(get_pids)" ]
 }
 
-stop_daemon() {
-  touch "$STOP_FLAG" 2>/dev/null
+kill_daemon() {
   for p in $(get_pids); do
     kill "$p" 2>/dev/null
   done
@@ -33,7 +52,11 @@ stop_daemon() {
   for p in $(get_pids); do
     kill -9 "$p" 2>/dev/null
   done
-  echo '{"running":false,"paused":false,"peerIp":null,"peerReachable":false,"history":[]}' > "$STATUS_FILE" 2>/dev/null
+}
+
+stop_daemon() {
+  touch "$STOP_FLAG"
+  kill_daemon
 }
 
 start_daemon() {
@@ -41,91 +64,64 @@ start_daemon() {
   if is_running; then
     return 0
   fi
-  mkdir -p "$STATE_DIR"
-  cp -f "$DEX_SRC" "$DEX_RUN"
-  chmod 0755 "$STATE_DIR"
-  chmod 0644 "$DEX_RUN"
-  chown -R 2000:2000 "$STATE_DIR"
-
-  TOKEN="$(get_token)"
-  CMD="nohup env CLASSPATH=$DEX_RUN app_process /system/bin ClipSyncAndroid --token $TOKEN --state-dir $STATE_DIR >$LOG_FILE 2>&1 </dev/null &"
-
-  if su 2000 -c "$CMD" 2>/dev/null; then
-    :
-  elif su shell -c "$CMD" 2>/dev/null; then
-    :
-  else
-    sh -c "$CMD"
+  if ! as_shell "mkdir -p $STATE_DIR && chmod 0700 $STATE_DIR && cd $STATE_DIR && rm -f clipsync.dex token status.json manual_stop peer.txt"; then
+    echo "cannot run commands as the shell user" >&2
+    return 1
   fi
+  as_shell "cat > $STATE_DIR/clipsync.dex && chmod 0400 $STATE_DIR/clipsync.dex" < "$MODDIR/clipsync.dex"
+  get_token | as_shell "cat > $STATE_DIR/token"
+  as_shell "CLASSPATH=$STATE_DIR/clipsync.dex nohup app_process /system/bin ClipSyncAndroid --state-dir $STATE_DIR >>$LOG_FILE 2>&1 </dev/null &"
   sleep 0.6
 }
 
 ctl_req() {
-  PATH_REQ="$1"
-  printf "POST %s HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n" "$PATH_REQ" | toybox nc 127.0.0.1 45892 2>/dev/null | sed '1,/^\r*$/d'
+  KEY="$(head -c 64 "$STATE_DIR/ctl.key" 2>/dev/null | tr -dc '0-9a-f')"
+  printf 'POST %s HTTP/1.0\r\nHost: 127.0.0.1\r\nX-Clip-Ctl: %s\r\n\r\n' "$1" "$KEY" |
+    toybox nc 127.0.0.1 45892 2>/dev/null | sed '1,/^\r*$/d'
 }
 
 case "$1" in
   start)
-    start_daemon
-    echo "started"
+    start_daemon && echo "started"
     ;;
   stop)
     stop_daemon
     echo "stopped"
     ;;
   restart)
-    stop_daemon
-    rm -f "$STOP_FLAG"
-    start_daemon
-    echo "restarted"
+    kill_daemon
+    start_daemon && echo "restarted"
     ;;
-  pause)
-    ctl_req "/pause"
+  pause | resume | rediscover | cleanup)
+    ctl_req "/$1"
     ;;
-  resume)
-    ctl_req "/resume"
-    ;;
-  autoscreenshot-on)
-    ctl_req "/autoscreenshot/on"
-    ;;
-  autoscreenshot-off)
-    ctl_req "/autoscreenshot/off"
-    ;;
-  rediscover)
-    ctl_req "/rediscover"
-    ;;
-  cleanup)
-    ctl_req "/cleanup"
+  autoscreenshot-on | autoscreenshot-off | skipsensitive-on | skipsensitive-off)
+    ctl_req "/${1%-*}/${1##*-}"
     ;;
   status)
     if is_running; then
       OUT="$(ctl_req "/status")"
-      if [ -n "$OUT" ]; then
-        echo "$OUT"
-      elif [ -f "$STATUS_FILE" ]; then
-        cat "$STATUS_FILE"
-      else
-        echo '{"running":true,"starting":true,"history":[]}'
-      fi
+      [ -n "$OUT" ] || OUT='{"running":true,"starting":true,"peers":[],"history":[]}'
+      echo "$OUT"
     else
-      echo '{"running":false,"paused":false,"peerIp":null,"peerReachable":false,"history":[]}'
+      echo "$STOPPED"
     fi
     ;;
   get-token)
     get_token
     ;;
   set-token)
-    NEW_TOK="$(echo "$2" | tr -d '\r\n ')"
-    if [ -n "$NEW_TOK" ]; then
-      printf '%s\n' "$NEW_TOK" > "$TOKEN_FILE"
-      stop_daemon
-      rm -f "$STOP_FLAG"
-      start_daemon
-      echo "ok"
+    NEW_TOK="$(printf '%s' "$2" | tr -d '\r\n ')"
+    if valid_token "$NEW_TOK"; then
+      save_token "$NEW_TOK"
+      kill_daemon
+      start_daemon && echo "ok"
     else
-      echo "empty"
+      echo "invalid"
     fi
+    ;;
+  version)
+    sed -n 's/^version=//p' "$MODDIR/module.prop"
     ;;
   logs)
     if [ -f "$LOG_FILE" ]; then
@@ -135,10 +131,10 @@ case "$1" in
     fi
     ;;
   clear-logs)
-    : > "$LOG_FILE" 2>/dev/null
+    as_shell ": > $LOG_FILE"
     echo "cleared"
     ;;
   *)
-    echo "Usage: $0 {start|stop|restart|pause|resume|rediscover|status|get-token|set-token|logs|clear-logs}"
+    echo "Usage: $0 {start|stop|restart|pause|resume|rediscover|cleanup|status|version|get-token|set-token TOKEN|logs|clear-logs|autoscreenshot-on|autoscreenshot-off|skipsensitive-on|skipsensitive-off}"
     ;;
 esac

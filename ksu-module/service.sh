@@ -1,7 +1,6 @@
 #!/system/bin/sh
 MODDIR="${0%/*}"
-STATE_DIR="/data/local/tmp/clipsync"
-STOP_FLAG="$STATE_DIR/manual_stop"
+STOP_FLAG="$MODDIR/manual_stop"
 
 # Wait for Android boot & storage ready
 while [ "$(getprop sys.boot_completed)" != "1" ]; do
