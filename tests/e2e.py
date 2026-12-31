@@ -225,7 +225,8 @@ def main():
     assert rss_mb(pc) - before < 20, (before, rss_mb(pc))
     s = socket.create_connection(("127.0.0.1", 45891))
     s.sendall(b"POST /v2/hello HTTP/1.1\r\nContent-Length: 3\r\n\r\nabc")
-    assert b"403" in s.recv(100)
+    reply = b"".join(iter(lambda: s.recv(4096), b""))  # may come in pieces
+    assert reply.startswith(b"HTTP/1.1 403 "), reply
     assert pc.poll() is None
     config = tmp / "cfg/clipsync/config"
     assert config.stat().st_mode & 0o777 == 0o600
