@@ -59,6 +59,8 @@ Syncs text, images, screenshots, and files up to 25 MB over your local LAN with 
 
 <img src="docs/assets/windows.jpg" alt="ClipSync on Windows" width="640" />
 
+<img src="docs/assets/android.jpg" alt="The tile, the QR scanner and the panel on Android" width="640" />
+
 **macOS / Linux:** download the prebuilt binary for your OS from [**Releases**](https://github.com/workers-sh/clipsync/releases) (or build locally) and show its QR code:
 
 ```bash
