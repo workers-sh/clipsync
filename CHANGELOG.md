@@ -5,6 +5,21 @@ All notable changes to **ClipSync** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - Unreleased
+
+Works with 2.0.0 on the other side, but computers sync with each other only if at least the receiving one is 2.1.0.
+
+### Added
+- Windows: a WinUI 3 window with devices, history, pairing by QR code, settings and log. Closing it leaves ClipSync in the tray; starting the program again brings it back. A file can be dropped onto the window to send it.
+- Computers with the same token sync with each other directly, without a phone.
+- The WebUI on the phone scans the QR code itself. If the manager gives web pages no camera, it reads a photo taken with the camera app.
+- Computers show the phone's model instead of only its address.
+
+### Changed
+- Windows: the download is now a ZIP with a folder; keep the files together, the program needs the WinUI runtime next to it. No console window appears any more.
+- The tray icon is monochrome: on Windows it follows the colour of the taskbar, on macOS that of the menu bar.
+- A changed `--keep-hours` takes effect within ten minutes, without a restart.
+
 ## [2.0.0] - 2026-12-30
 
 **Update the phone and the computer together: 1.x and 2.x cannot talk to each other.**

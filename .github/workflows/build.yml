@@ -178,6 +178,11 @@ jobs:
           pip install --quiet pywinauto==0.6.9 pillow
           python -X utf8 tests/gui.py dist/ClipSync screenshots
 
+      - name: TEMP print screenshots
+        if: always() && runner.os == 'Windows'
+        run: |
+          python -c "import glob,base64,io,os;from PIL import Image;[print('SHOT',os.path.basename(f),(lambda b:(Image.open(f).convert('RGB').save(b,'JPEG',quality=70),base64.b64encode(b.getvalue()).decode())[1])(io.BytesIO())) for f in sorted(glob.glob('screenshots/*.png'))]"
+
       - name: Upload screenshots
         if: always() && runner.os == 'Windows'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

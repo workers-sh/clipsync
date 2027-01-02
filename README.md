@@ -23,10 +23,11 @@ Syncs text, images, screenshots, and files up to 25 MB over your local LAN with 
 
 - **100% local LAN sync**: Automatic peer discovery over UDP (`:45890`) and direct HTTP transfer (`:45891`) encrypted with AES-256-GCM keys derived from a shared token, which itself is never sent — no cloud servers, no accounts, no telemetry.
 - **Text, images, screenshots & files**: Bidirectional clipboard sync up to **25 MB**, including automatic screenshot push from Android and automatic cleanup of old transferred files. A copy of several files at once is not sent.
-- **Several computers**: One phone syncs with up to 8 computers that share its token. Clips go between the phone and each computer, not from computer to computer.
+- **Several computers**: One phone syncs with up to 8 computers that share its token. Computers with the same token also sync with each other directly, with or without a phone.
 - **Survives short disconnects**: Clips copied on the phone are kept for 5 minutes and sent once the computer is back.
 - **Zero-APK Android agent**: Runs as a tiny `clipsync.dex` process via `app_process` (`uid 2000` shell) with near-zero battery and RAM overhead, sleep-aware pausing, and SHA-256 echo suppression.
-- **KernelSU WebUI dashboard**: Inspect peer status, live sync history, logs, pause/resume sync, toggle auto-screenshot, stop sending passwords (off by default), and view/change the shared token right inside KernelSU Manager.
+- **KernelSU WebUI dashboard**: Inspect peer status, live sync history, logs, pause/resume sync, toggle auto-screenshot, stop sending passwords (off by default), and scan, view or change the shared token right inside KernelSU Manager.
+- **Windows interface**: A native WinUI 3 window with devices, history, pairing, settings and log.
 - **Cross-platform Rust desktop daemon**: Native binaries for **macOS (arm64)**, **Linux (x86_64, Wayland & X11)**, and **Windows (x86_64)**, with a tray icon and start at login.
 - **KernelSU `updateJson` auto-updates**: New module releases are delivered directly inside KernelSU / Magisk Manager.
 
@@ -52,14 +53,16 @@ Syncs text, images, screenshots, and files up to 25 MB over your local LAN with 
 
 ### 2. Desktop (macOS / Linux / Windows)
 
-Download the prebuilt binary for your OS from [**Releases**](https://github.com/workers-sh/clipsync/releases) (or build locally) and pair it with the phone. Either let the computer make the token and scan it:
+**Windows:** download `clipsync-desktop-windows-x86_64.zip` from [**Releases**](https://github.com/workers-sh/clipsync/releases), unpack the whole folder and run `clipsync-desktop.exe`. The window shows a QR code: on the phone press **Сканировать QR** in the ClipSync WebUI. Everything else is in the window too. Needs Windows 10 1809 or later.
+
+**macOS / Linux:** download the prebuilt binary for your OS from [**Releases**](https://github.com/workers-sh/clipsync/releases) (or build locally) and pair it with the phone. Either let the computer make the token:
 
 ```bash
 chmod +x clipsync-desktop
 ./clipsync-desktop --pair
 ```
 
-Scan the QR code with the phone's camera, copy the text, paste it as the token in the ClipSync WebUI and save. Or use the token the phone already has:
+Then press **Сканировать QR** in the ClipSync WebUI on the phone. Or use the token the phone, or another computer, already has:
 
 ```bash
 ./clipsync-desktop --token "<YOUR_TOKEN>"
@@ -107,7 +110,7 @@ Or build a single target:
 Artifacts are written to `dist/`:
 - `dist/ClipSync-KSU-<version>.zip`
 - `dist/clipsync.dex`
-- `dist/clipsync-desktop` (or `.exe` on Windows)
+- `dist/clipsync-desktop` (on Windows the folder `dist/ClipSync`, with the WinUI runtime)
 
 ### Tests
 
@@ -119,7 +122,11 @@ Artifacts are written to `dist/`:
 python3 tests/e2e.py x11
 ```
 
-The second one runs the real daemon against the phone's network code; it needs a JDK, `xvfb` and `xclip` (or `sway` and `wl-clipboard` with `wayland` as the argument).
+```bash
+sudo python3 tests/pair.py
+```
+
+`e2e.py` runs the real daemon against the phone's network code; it needs a JDK, `xvfb` and `xclip` (or `sway` and `wl-clipboard` with `wayland` as the argument). `pair.py` runs two computers in separate network namespaces. `tests/gui.py` clicks through the Windows interface.
 
 ### Development & Pre-commit Hooks
 

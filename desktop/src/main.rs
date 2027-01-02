@@ -144,8 +144,9 @@ fn print_pairing(token: &str) {
             .build();
         println!("{qr}\n");
     }
-    println!("Scan the code with the phone's camera, copy the text and paste it as the token");
-    println!("in the ClipSync page of KernelSU Manager. Anyone with this token can read your clipboard.");
+    println!("On the phone, press the QR button on the ClipSync page of KernelSU Manager.");
+    println!("On another computer, run clipsync-desktop --token with this token.");
+    println!("Anyone with this token can read your clipboard.");
 }
 
 fn run() -> Result<(), String> {
