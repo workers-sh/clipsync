@@ -495,22 +495,24 @@ public class ClipSyncAndroid {
         });
     }
 
-    /** IContentProvider.call: the package, then also a tag and the authority, since 12 an AttributionSource. */
+    /**
+     * IContentProvider.call takes the package in Android 10, a tag as well in 11 and an
+     * AttributionSource since 12. Short overloads without the authority do not work.
+     */
     private static void callProvider(Object provider, String method, Bundle extras) throws ReflectiveOperationException {
+        Method call = null;
         for (Method m : provider.getClass().getMethods()) {
-            if (!m.getName().equals("call")) continue;
-            if (m.getParameterTypes()[0] != String.class) {
-                m.invoke(provider, attributionSource, APP_LINK, method, null, extras);
-            } else if (m.getParameterCount() == 6) {
-                m.invoke(provider, CALLING_PKG, null, APP_LINK, method, null, extras);
-            } else if (m.getParameterCount() == 5) {
-                m.invoke(provider, CALLING_PKG, APP_LINK, method, null, extras);
-            } else {
-                m.invoke(provider, CALLING_PKG, method, null, extras);
-            }
-            return;
+            if (!m.getName().equals("call") || m.getParameterCount() < 5) continue;
+            if (call == null || m.getParameterTypes()[0] != String.class) call = m;
         }
-        throw new NoSuchMethodException("IContentProvider.call");
+        if (call == null) throw new NoSuchMethodException("IContentProvider.call");
+        if (call.getParameterTypes()[0] != String.class) {
+            call.invoke(provider, attributionSource, APP_LINK, method, null, extras);
+        } else if (call.getParameterCount() == 6) {
+            call.invoke(provider, CALLING_PKG, null, APP_LINK, method, null, extras);
+        } else {
+            call.invoke(provider, CALLING_PKG, APP_LINK, method, null, extras);
+        }
     }
 
     private static void initClipboardService() throws Exception {
