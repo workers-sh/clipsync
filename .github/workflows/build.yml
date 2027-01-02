@@ -246,6 +246,16 @@ jobs:
           path: screenshots
           if-no-files-found: ignore
 
+      - name: TEMP print screenshots
+        if: always() && runner.os == 'Windows'
+        shell: bash
+        run: |
+          pip install -q pillow
+          for f in screenshots/*.png; do
+            python -c "import sys;from PIL import Image;i=Image.open(sys.argv[1]).convert('RGB');i.thumbnail((1000,900));i.save('s.jpg',quality=80)" "$f"
+            echo "SHOT $(basename "$f") $(base64 -w0 s.jpg)"
+          done
+
       - name: Upload desktop artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

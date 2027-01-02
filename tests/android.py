@@ -123,18 +123,27 @@ def beacon_relay():
 
 
 def show_to_camera(text):
-    """Holds a QR code in front of the phone's camera; ffmpeg reads the file again for every frame."""
+    """Holds a QR code in front of the phone's camera."""
+    global camera_frame
     picture = Image.new("RGB", (640, 480), (70, 110, 90))
     # The emulator turns the picture by cutting off its right side.
     picture.paste(qrcode.make(text).convert("RGB").resize((260, 260)), (50, 110))
-    picture.save(tmp / "next.png")
-    os.replace(tmp / "next.png", tmp / "camera.png")
+    camera_frame = picture.tobytes()
+
+
+def camera():
+    film = spawn("ffmpeg", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "640x480",
+                 "-framerate", "15", "-i", "-", "-pix_fmt", "yuyv422", "-f", "v4l2", "/dev/video0",
+                 stdin=subprocess.PIPE, stderr=open(tmp / "ffmpeg.log", "wb"))
+    while film.poll() is None:
+        film.stdin.write(camera_frame)
+        film.stdin.flush()
+        time.sleep(1 / 15)
 
 
 def main():
     show_to_camera("https://example.com/not-clipsync")
-    spawn("ffmpeg", "-loglevel", "error", "-re", "-loop", "1", "-framerate", "15", "-i", tmp / "camera.png",
-          "-pix_fmt", "yuyv422", "-f", "v4l2", "/dev/video0", stderr=open(tmp / "ffmpeg.log", "wb"))
+    threading.Thread(target=camera, daemon=True).start()
     spawn("Xvfb", ":88", stderr=subprocess.DEVNULL)
     time.sleep(1)
     spawn(BIN, "--token", TOKEN, "--id", "studio-pc", "--no-tray", stderr=open(tmp / "pc.log", "wb"))
