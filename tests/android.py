@@ -3,14 +3,15 @@
 with the real desktop daemon on the other side.
 
 Usage: tests/android.py MODULE_ZIP SCREENSHOT_FOLDER   (after `cargo build` in desktop/)
-Needs an AVD named "phone" (google_apis image, so that adb can be root), Xvfb, xclip,
-and `pip install qrcode pillow`.
+Needs an AVD named "phone" (google_apis image, so that adb can be root), a v4l2loopback device
+at /dev/video0 as its camera, ffmpeg, Xvfb, xclip, and `pip install qrcode pillow`.
 """
 import hashlib, hmac, os, re, socket, struct, subprocess, sys, tempfile, threading, time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import qrcode
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
 BIN = ROOT / "desktop/target/debug/clipsync-desktop"
@@ -121,14 +122,23 @@ def beacon_relay():
             sock.sendto(data, ("127.0.0.1", 45890))
 
 
+def show_to_camera(text):
+    """Holds a QR code in front of the phone's camera; ffmpeg reads the file again for every frame."""
+    picture = Image.new("RGB", (640, 480), (70, 110, 90))
+    picture.paste(qrcode.make(text).convert("RGB").resize((300, 300)), (170, 90))
+    picture.save(tmp / "next.png")
+    os.replace(tmp / "next.png", tmp / "camera.png")
+
+
 def main():
-    qrcode.make(TOKEN).save(tmp / "qr.png")
+    show_to_camera("https://example.com/not-clipsync")
+    spawn("ffmpeg", "-loglevel", "error", "-re", "-loop", "1", "-framerate", "15", "-i", tmp / "camera.png",
+          "-pix_fmt", "yuyv422", "-f", "v4l2", "/dev/video0", stderr=open(tmp / "ffmpeg.log", "wb"))
     spawn("Xvfb", ":88", stderr=subprocess.DEVNULL)
     time.sleep(1)
     spawn(BIN, "--token", TOKEN, "--id", "studio-pc", "--no-tray", stderr=open(tmp / "pc.log", "wb"))
     spawn(SDK / "emulator/emulator", "-avd", "phone", "-no-window", "-no-audio", "-no-boot-anim", "-no-snapshot",
-          "-gpu", "swiftshader_indirect", "-camera-back", "virtualscene",
-          "-virtualscene-poster", f"wall={tmp / 'qr.png'}", env=os.environ,
+          "-gpu", "swiftshader_indirect", "-camera-back", "webcam0", env=os.environ,
           stdout=open(tmp / "emulator.log", "wb"), stderr=subprocess.STDOUT)
     adb("wait-for-device", timeout=180)
     wait("the phone starts", lambda: shell("getprop sys.boot_completed") == "1", 240)
@@ -169,7 +179,7 @@ def main():
     see("Ищу компьютер…")
     shot("2-panel")
 
-    step("the camera asks once and shows the picture")
+    step("the scanner asks for the camera and refuses a foreign code")
     tap("Подключить компьютер")
     wait("the permission dialog", lambda: next(
         n for n in nodes() if "permission_allow" in n.get("resource-id")), 20)
@@ -177,10 +187,19 @@ def main():
     button = next(n for n in nodes() if "permission_allow" in n.get("resource-id"))
     x1, y1, x2, y2 = map(int, re.findall(r"\d+", button.get("bounds")))
     shell(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}")
-    time.sleep(4)
+    see("Это не код ClipSync", 30)
     shot("4-scanner")
 
-    step("a computer is added")
+    step("the QR code from the computer pairs it")
+    show_to_camera(TOKEN)
+    wait("paired", lambda: TOKEN in shell("cat /data/local/tmp/clipsync/tokens"), 20)
+    see("Настройки")
+    assert OLD_TOKEN in shell("cat /data/local/tmp/clipsync/tokens"), "both pairings are kept"
+    shot("5-scanned")
+
+    step("a typed token works too")
+    show_to_camera("https://example.com/not-clipsync")
+    tap("Подключить компьютер")
     tap("Ввести токен вручную", 30)
     tap("Токен с компьютера", exact=False)
     shell("input text short")
@@ -188,17 +207,16 @@ def main():
     see("Это не код ClipSync")
     shell("input keyevent --longpress 67 67 67 67 67 67 67")
     shell("input keyevent 67 67 67 67 67 67")
-    shell(f"input text {TOKEN}")
-    shot("5-typed")
+    shell("input text typed-token-0123456789")
+    shot("6-typed")
     shell("input keyevent 66")
     see("Подключить компьютер")
     adb("emu", "redir", "add", "udp:45999:45890")
     threading.Thread(target=beacon_relay, daemon=True).start()
     see("studio-pc", 40)
     see("На связи", 20)
-    shot("6-connected")
-    assert shell("cat /data/local/tmp/clipsync/tokens").split() != [OLD_TOKEN], "both pairings are kept"
-    assert OLD_TOKEN in shell("cat /data/local/tmp/clipsync/tokens")
+    shot("7-connected")
+    assert "typed-token-0123456789" in shell("cat /data/local/tmp/clipsync/tokens")
 
     step("clips go both ways")
     p = spawn("xclip", "-selection", "clipboard", stdin=subprocess.PIPE)
@@ -208,7 +226,7 @@ def main():
     see("Screenshot: Shot_1.png", 20)
     wait("the picture is on the computer", lambda: b"image/png" in subprocess.run(
         ["xclip", "-o", "-selection", "clipboard", "-t", "TARGETS"], env=env, capture_output=True).stdout)
-    shot("7-clips")
+    shot("8-clips")
 
     step("switches")
     tap("Синхронизация")
@@ -225,12 +243,12 @@ def main():
     shell("input keyevent 4; cmd uimode night yes")
     shell("cmd statusbar expand-settings")
     see("studio-pc", 20)
-    shot("8-tile-connected")
+    shot("9-tile-connected")
     shell("cmd statusbar collapse")
     time.sleep(1)
     assert ctl("open") == "ok"
     see("На связи", 20)
-    shot("9-panel-dark")
+    shot("10-panel-dark")
 
     step("the agent restarts and nothing is lost")
     ctl("restart")
@@ -240,7 +258,7 @@ def main():
 
     step("a computer is removed")
     tap("Отключить studio-pc")
-    shot("10-remove")
+    shot("11-remove")
     tap("Отключить")
     wait("removed", lambda: TOKEN not in shell("cat /data/local/tmp/clipsync/tokens"))
     assert OLD_TOKEN in shell("cat /data/local/tmp/clipsync/tokens")
@@ -266,6 +284,8 @@ except BaseException:
                  lambda: print("== tiles\n" + shell("settings get secure sysui_qs_tiles; ls -la " + MOD)),
                  lambda: print("== logcat\n" + shell("logcat -d -t 2000 | grep -i -E 'clipsync|AndroidRuntime|avc.*clipsync' | tail -n 60")),
                  lambda: print("== emulator\n" + (tmp / "emulator.log").read_text(errors="replace")[-3000:]),
+                 lambda: print("== camera\n" + (tmp / "ffmpeg.log").read_text()
+                               + shell("logcat -d -t 3000 | grep -i -E 'CameraX|Camera2|CameraService' | tail -n 25")),
                  lambda: print("== computer\n" + (tmp / "pc.log").read_text(errors="replace")[-3000:])):
         try:
             what()
