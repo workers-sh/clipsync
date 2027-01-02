@@ -1,56 +1,95 @@
-//! UDP discovery and the HTTP endpoints the phone talks to.
+//! UDP discovery and the HTTP endpoints that phones and other computers talk to.
 
 use crate::clip::sanitize_filename;
-use crate::proto::{self, DISC_PORT, HTTP_PORT, Header, Keys, MAX_BYTES, MAX_FRAME};
-use crate::state::{Accepted, Clip, SyncState};
+use crate::journal::say;
+use crate::peer::Peers;
+use crate::proto::{self, DISC_PORT, Frame, HTTP_PORT, Header, Keys, MAX_BYTES, MAX_FRAME};
+use crate::state::{Accepted, Clip, Outbound, SyncState};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const MAX_CONNS: usize = 64;
 const MAX_CONNS_PER_IP: usize = 16;
-const MAX_HEAD: u64 = 8 * 1024;
+pub const MAX_HEAD: u64 = 8 * 1024;
 const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 const BODY_TIMEOUT: Duration = Duration::from_secs(120);
 const PULL_WAIT: Duration = Duration::from_secs(25);
 /// How far a request's timestamp may be from our clock.
 const REPLAY_WINDOW_MS: u64 = 120_000;
 
+/// Who we are to the other devices; replaced as a whole when the user changes it.
+pub struct Identity {
+    pub token: String,
+    pub id: String,
+    pub keys: Keys,
+}
+
+impl Identity {
+    pub fn new(token: &str, id: &str) -> Arc<Self> {
+        Arc::new(Self {
+            token: token.into(),
+            id: id.into(),
+            keys: Keys::derive(token),
+        })
+    }
+}
+
 pub struct Server {
-    keys: Keys,
-    id: String,
-    state: Arc<SyncState>,
-    /// Changes on every start, so the phone notices that sequence numbers restarted.
+    identity: RwLock<Arc<Identity>>,
+    pub state: Arc<SyncState>,
+    /// Changes on every start, so the others notice that sequence numbers restarted.
     epoch: String,
     started: Instant,
     seen: Mutex<HashMap<Vec<u8>, u64>>,
     conns: Mutex<HashMap<IpAddr, usize>>,
+    peers: Peers,
 }
 
 impl Server {
-    pub fn new(keys: Keys, id: String, state: Arc<SyncState>) -> Arc<Self> {
+    pub fn new(identity: Arc<Identity>, state: Arc<SyncState>) -> Arc<Self> {
         Arc::new(Self {
-            keys,
-            id,
+            identity: RwLock::new(identity),
             state,
             epoch: proto::hex(&proto::random::<16>()),
             started: Instant::now(),
             seen: Mutex::default(),
             conns: Mutex::default(),
+            peers: Peers::default(),
         })
     }
 
     pub fn start(self: &Arc<Self>) -> std::io::Result<()> {
         let listener = TcpListener::bind(("0.0.0.0", HTTP_PORT))?;
-        eprintln!("[ClipSync] Listening on :{HTTP_PORT}");
+        say!("Listening on :{HTTP_PORT}");
         let srv = Arc::clone(self);
         thread::spawn(move || srv.accept_loop(listener));
         let srv = Arc::clone(self);
         thread::spawn(move || srv.discovery_loop());
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn serve_for_test(self: &Arc<Self>) -> SocketAddr {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = Arc::clone(self);
+        thread::spawn(move || srv.accept_loop(listener));
+        addr
+    }
+
+    pub fn identity(&self) -> Arc<Identity> {
+        Arc::clone(&self.identity.read().unwrap())
+    }
+
+    pub fn set_identity(&self, new: Arc<Identity>) {
+        let old = std::mem::replace(&mut *self.identity.write().unwrap(), new);
+        if old.token != self.identity().token {
+            self.state.journal.forget_devices();
+        }
     }
 
     fn now_ms(&self) -> u64 {
@@ -59,23 +98,24 @@ impl Server {
 
     // MARK: - Discovery
 
-    fn discovery_loop(&self) {
+    fn discovery_loop(self: &Arc<Self>) {
         let sock = match UdpSocket::bind(("0.0.0.0", DISC_PORT)).or_else(|_| UdpSocket::bind("0.0.0.0:0")) {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("[ClipSync] UDP bind failed: {e}");
+                say!("UDP bind failed: {e}");
                 return;
             }
         };
         let _ = sock.set_broadcast(true);
         let mut buf = [0u8; 512];
         loop {
-            let beacon = self.keys.beacon(HTTP_PORT, &self.id);
+            let me = self.identity();
+            let beacon = me.keys.beacon(HTTP_PORT, &me.id);
             let _ = sock.send_to(&beacon, ("255.255.255.255", DISC_PORT));
             if let Some(subnet) = subnet_broadcast() {
                 let _ = sock.send_to(&beacon, subnet);
             }
-            // Until the next beacon, answer phones that are looking for us.
+            // Until the next beacon, answer phones that are looking for us and hear other computers.
             let deadline = Instant::now() + Duration::from_secs(3);
             loop {
                 let left = deadline.saturating_duration_since(Instant::now());
@@ -85,8 +125,13 @@ impl Server {
                 let _ = sock.set_read_timeout(Some(left));
                 match sock.recv_from(&mut buf) {
                     Ok((n, src)) => {
-                        if let Some(nonce) = self.keys.parse_probe(&buf[..n]) {
-                            let _ = sock.send_to(&self.keys.reply(&nonce, HTTP_PORT, &self.id), src);
+                        let me = self.identity();
+                        if let Some(nonce) = me.keys.parse_probe(&buf[..n]) {
+                            let _ = sock.send_to(&me.keys.reply(&nonce, HTTP_PORT, &me.id), src);
+                        } else if let Some((port, id)) = me.keys.parse_beacon(&buf[..n])
+                            && id != me.id
+                        {
+                            self.peers.heard(self, &me, &id, (src.ip(), port).into());
                         }
                     }
                     // Windows reports ICMP errors here; do not spin on them.
@@ -129,6 +174,7 @@ impl Server {
     }
 
     fn handle(&self, mut stream: TcpStream, peer: IpAddr) -> std::io::Result<()> {
+        let me = self.identity();
         stream.set_write_timeout(Some(Duration::from_secs(60)))?;
         let head_deadline = Instant::now() + HEAD_TIMEOUT;
         let mut reader = BufReader::new(Deadline {
@@ -145,7 +191,7 @@ impl Server {
         let nonce = headers.get("x-cs-nonce").and_then(|s| proto::unhex(s)).unwrap_or_default();
         let mac = headers.get("x-cs-auth").and_then(|s| proto::unhex(s)).unwrap_or_default();
         if nonce.len() != 12
-            || !self.keys.check_auth(&op, &nonce, len, &mac)
+            || !me.keys.check_auth(&op, &nonce, len, &mac)
             || self.seen.lock().unwrap().contains_key(&nonce)
         {
             // Closing with unread input resets the connection, and the phone would
@@ -160,15 +206,18 @@ impl Server {
         if body.len() != len || !body.starts_with(&nonce) {
             return respond(&mut stream, "400 Bad Request", b"bad request");
         }
-        let Some(frame) = self.keys.open_request(&op, body) else {
+        let Some(frame) = me.keys.open_request(&op, body) else {
             return respond(&mut stream, "403 Forbidden", b"forbidden");
         };
 
         let (header, clip) = if op == "hello" {
             // Replaying a hello is harmless: the answer is bound to its nonce.
+            let name = frame.header.get("name").map_or("", String::as_str);
+            let computer = frame.header.get("kind").is_some_and(|k| k == "computer");
+            self.state.journal.seen(peer, Some((name, computer)));
             let h = [
                 ("st", "ok".to_string()),
-                ("id", self.id.clone()),
+                ("id", me.id.clone()),
                 ("epoch", self.epoch.clone()),
                 ("now", self.now_ms().to_string()),
                 ("seq", self.state.seq().to_string()),
@@ -177,17 +226,22 @@ impl Server {
         } else if !self.is_fresh(&nonce, &frame.header) {
             (status("stale"), None)
         } else {
+            self.state.journal.seen(peer, None);
             match op.as_str() {
                 "pull" => self.pull(&frame.header),
                 "clip" => (self.receive(frame, peer), None),
                 _ => (status("unknown"), None),
             }
         };
+        if !Arc::ptr_eq(&me, &self.identity()) {
+            return Ok(()); // the token changed meanwhile; this device may no longer be welcome
+        }
         let data = clip.as_ref().map_or(&[][..], |c| &c.data);
-        let sealed = self.keys.seal_response(&op, &nonce, &header, data);
+        let sealed = me.keys.seal_response(&op, &nonce, &header, data);
         respond(&mut stream, "200 OK", &sealed)?;
         if let Some(c) = clip {
-            eprintln!("[ClipSync] Delivered {} '{}' ({} bytes) -> {peer}", c.kind, c.name, c.data.len());
+            self.state.journal.delivered(&c, peer);
+            say!("Delivered {} '{}' ({} bytes) -> {peer}", c.kind, c.name, c.data.len());
         }
         Ok(())
     }
@@ -208,40 +262,47 @@ impl Server {
 
     fn pull(&self, req: &Header) -> (Header, Option<Arc<Clip>>) {
         let since = req.get("since").and_then(|s| s.parse().ok()).unwrap_or(0);
-        let Some((seq, clip)) = self.state.wait_outbound(since, PULL_WAIT) else {
+        let Some(Outbound { seq, clip, age }) = self.state.wait_outbound(since, PULL_WAIT) else {
             return (status("none"), None);
         };
         let mut h = status("ok");
         h.insert("seq".into(), seq.to_string());
+        h.insert("age".into(), age.as_millis().to_string());
+        if clip.secret {
+            h.insert("secret".into(), "1".into());
+        }
         h.insert("type".into(), clip.kind.clone());
         h.insert("mime".into(), clip.mime.clone());
         h.insert("name".into(), clip.name.clone());
         (h, Some(clip))
     }
 
-    fn receive(&self, frame: proto::Frame, peer: IpAddr) -> Header {
-        let len = frame.data.len();
-        if len == 0 || len > MAX_BYTES {
-            return status("too-large");
-        }
-        let get = |k: &str, default: &str| frame.header.get(k).cloned().unwrap_or_else(|| default.to_string());
-        let kind = get("type", "text");
-        let clip = Clip {
-            mime: get("mime", "application/octet-stream"),
-            name: sanitize_filename(&get("name", "clip.bin")),
-            hash: proto::sha256_hex(&frame.data),
-            kind: kind.clone(),
-            data: frame.data,
-        };
-        match self.state.enqueue_inbound(clip) {
-            Accepted::Queued => {
-                eprintln!("[ClipSync] Received {kind} ({len} bytes) from {peer}");
-                status("ok")
-            }
-            Accepted::Duplicate => status("dup"),
-            Accepted::Busy => status("busy"),
+    fn receive(&self, frame: Frame, peer: IpAddr) -> Header {
+        match clip_from(frame) {
+            None => status("too-large"),
+            Some(clip) => status(match self.state.enqueue_inbound(Arc::new(clip), peer) {
+                Accepted::Queued => "ok",
+                Accepted::Duplicate => "dup",
+                Accepted::Busy => "busy",
+            }),
         }
     }
+}
+
+/// The clip in a received frame, or `None` if it is empty or too large.
+pub fn clip_from(frame: Frame) -> Option<Clip> {
+    if frame.data.is_empty() || frame.data.len() > MAX_BYTES {
+        return None;
+    }
+    let get = |k: &str, default: &str| frame.header.get(k).cloned().unwrap_or_else(|| default.to_string());
+    Some(Clip {
+        kind: get("type", "text"),
+        mime: get("mime", "application/octet-stream"),
+        name: sanitize_filename(&get("name", "clip.bin")),
+        secret: frame.header.contains_key("secret"),
+        hash: proto::sha256_hex(&frame.data),
+        data: frame.data,
+    })
 }
 
 struct ConnSlot {
@@ -262,9 +323,9 @@ impl Drop for ConnSlot {
 }
 
 /// Bounds the whole read, not each call, so a client cannot trickle bytes forever.
-struct Deadline {
-    stream: TcpStream,
-    until: Instant,
+pub struct Deadline {
+    pub stream: TcpStream,
+    pub until: Instant,
 }
 
 impl Read for Deadline {
@@ -290,16 +351,22 @@ fn read_head(reader: &mut impl BufRead) -> std::io::Result<Option<(String, HashM
     let Some(op) = path.strip_prefix("/v2/").map(str::to_string) else {
         return Ok(None);
     };
+    Ok(read_headers(&mut head)?.map(|headers| (op, headers)))
+}
+
+/// Reads up to the empty line; `None` if the input was cut off or over the limit.
+pub fn read_headers(head: &mut impl BufRead) -> std::io::Result<Option<HashMap<String, String>>> {
+    let mut line = String::new();
     let mut headers = HashMap::new();
     loop {
         line.clear();
         head.read_line(&mut line)?;
         if !line.ends_with('\n') {
-            return Ok(None); // cut off, or over the limit
+            return Ok(None);
         }
         let text = line.trim();
         if text.is_empty() {
-            return Ok(Some((op, headers)));
+            return Ok(Some(headers));
         }
         if let Some((k, v)) = text.split_once(':') {
             headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
@@ -350,7 +417,7 @@ mod tests {
 
     #[test]
     fn requests_are_accepted_once() {
-        let s = Server::new(Keys::derive("0123456789abcdef"), "pc".into(), Arc::default());
+        let s = Server::new(Identity::new("0123456789abcdef", "pc"), Arc::default());
         let h = |epoch: &str, ts: u64| -> Header {
             [("epoch".into(), epoch.into()), ("ts".into(), ts.to_string())].into()
         };

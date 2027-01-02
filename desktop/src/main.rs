@@ -1,14 +1,24 @@
-//! ClipSync desktop daemon: syncs the clipboard with Android phones over the LAN.
+//! ClipSync desktop daemon: syncs the clipboard with Android phones and other computers over the LAN.
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod clip;
 mod config;
+#[cfg(target_os = "windows")]
+mod gui;
+mod journal;
 mod net;
+mod peer;
 mod proto;
 mod state;
+#[cfg(not(target_os = "windows"))]
 mod tray;
 mod watch;
+#[cfg(target_os = "windows")]
+mod win;
 
 use config::{Config, autostart};
+use journal::say;
+use net::{Identity, Server};
 use state::SyncState;
 use std::env;
 use std::process::ExitCode;
@@ -24,41 +34,95 @@ Usage: clipsync-desktop [options]
   --skip-sensitive on|off  do not send what password managers mark as secret (default off)
   --autostart on|off       start at login, then exit
   --pair                   show the token as text and QR code, then exit
-  --no-tray                run without the tray icon
-  --background             run without a console window (Windows)
+  --no-tray                run without the tray icon and the window
+  --background             start in the tray, without opening the window (Windows)
   --version, --help
 
 Settings are remembered. CLIPSYNC_TOKEN overrides the token for one run.";
 
-/// What the tray and the clipboard loop share.
+/// What the tray, the window and the clipboard loop share.
 pub struct App {
     pub state: Arc<SyncState>,
+    pub server: Arc<Server>,
+    /// Clips from the history to put back into the clipboard.
+    pub picked: Mutex<Vec<Arc<state::Clip>>>,
+    /// Send the clipboard even if it has not changed.
+    pub send_now: AtomicBool,
     pub skip_sensitive: AtomicBool,
     config: Mutex<Config>,
 }
 
 impl App {
+    fn new(config: Config, token: &str) -> Arc<Self> {
+        let state = Arc::new(SyncState::default());
+        Arc::new(Self {
+            server: Server::new(Identity::new(token, &config.id), Arc::clone(&state)),
+            state,
+            picked: Mutex::default(),
+            send_now: AtomicBool::new(false),
+            skip_sensitive: AtomicBool::new(config.skip_sensitive),
+            config: Mutex::new(config),
+        })
+    }
+
+    pub fn config(&self) -> Config {
+        self.config.lock().unwrap().clone()
+    }
+
+    /// Saves the changed settings and puts them into effect.
+    pub fn configure(&self, change: impl FnOnce(&mut Config)) -> std::io::Result<()> {
+        let mut config = self.config.lock().unwrap();
+        let mut new = config.clone();
+        change(&mut new);
+        if let Err(e) = new.save() {
+            say!("Cannot save settings: {e}");
+            return Err(e);
+        }
+        self.adopt(&mut config, new);
+        Ok(())
+    }
+
+    /// Picks up what another start of the program saved, such as `--token`.
+    #[cfg(target_os = "windows")]
+    pub fn reload(&self) {
+        let mut config = self.config.lock().unwrap();
+        match Config::load() {
+            Ok(new) if new != *config => self.adopt(&mut config, new),
+            Ok(_) => {}
+            Err(e) => say!("Cannot read settings: {e}"),
+        }
+    }
+
+    fn adopt(&self, config: &mut Config, new: Config) {
+        let me = self.server.identity();
+        // CLIPSYNC_TOKEN may have put another token into use; keep it until the saved one changes.
+        let token = if new.token == config.token { &me.token } else { &new.token };
+        if *token != me.token || new.id != me.id {
+            self.server.set_identity(Identity::new(token, &new.id));
+        }
+        self.skip_sensitive.store(new.skip_sensitive, Ordering::Relaxed);
+        *config = new;
+        journal::touch();
+    }
+
     fn skips_sensitive(&self) -> bool {
         self.skip_sensitive.load(Ordering::Relaxed)
     }
 
     fn toggle_pause(&self) {
         self.state.paused.fetch_xor(true, Ordering::Relaxed);
+        journal::touch();
     }
 
     fn toggle_sensitive(&self) {
-        let on = !self.skip_sensitive.fetch_xor(true, Ordering::Relaxed);
-        let mut config = self.config.lock().unwrap();
-        config.skip_sensitive = on;
-        if let Err(e) = config.save() {
-            eprintln!("[ClipSync] Cannot save settings: {e}");
-        }
+        let _ = self.configure(|c| c.skip_sensitive = !c.skip_sensitive); // already logged
     }
 
     fn toggle_autostart(&self) {
         if let Err(e) = autostart::set(!autostart::is_on()) {
-            eprintln!("[ClipSync] Cannot change autostart: {e}");
+            say!("Cannot change autostart: {e}");
         }
+        journal::touch();
     }
 }
 
@@ -117,7 +181,7 @@ fn run() -> Result<(), String> {
     if let Some(why) = proto::token_problem(&config.token) {
         return Err(bad_token(why));
     }
-    if config.id.is_empty() || config.id.len() > 64 || config.id.chars().any(|c| c.is_control() || c == '=') {
+    if !config::id_is_ok(&config.id) {
         return Err("--id must be 1 to 64 bytes without '=' or control characters".into());
     }
     config.save().map_err(|e| format!("cannot save settings: {e}"))?;
@@ -136,45 +200,50 @@ fn run() -> Result<(), String> {
         print_pairing(&token);
         return Ok(());
     }
-    if background {
-        hide_console();
+
+    #[cfg(target_os = "windows")]
+    {
+        if tray && !win::claim_single_instance(!background) {
+            return Ok(()); // the one already running shows its window
+        }
+        if tray || background {
+            win::leave_console();
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = background; // there is no console window to hide
+
+    say!("{} starting as {}", env!("CARGO_PKG_VERSION"), config.id);
+    say!("Run with --pair to show the token for the phone");
+    let app = App::new(config, &token);
+    clip::start_cleanup(Arc::clone(&app));
+
+    #[cfg(target_os = "windows")]
+    if tray {
+        return gui::run(app, !background);
     }
 
-    eprintln!("[ClipSync] {} starting as {}", env!("CARGO_PKG_VERSION"), config.id);
-    eprintln!("[ClipSync] Run with --pair to show the token for the phone");
-    let state = Arc::new(SyncState::default());
-    let server = net::Server::new(proto::Keys::derive(&token), config.id.clone(), Arc::clone(&state));
-    server
+    app.server
         .start()
         .map_err(|e| format!("cannot listen on port {}: {e}", proto::HTTP_PORT))?;
-    clip::start_cleanup(config.keep_hours);
-    let app = Arc::new(App {
-        state,
-        skip_sensitive: AtomicBool::new(config.skip_sensitive),
-        config: Mutex::new(config),
-    });
     let clips = clip::ClipLoop::new(Arc::clone(&app)).map_err(|e| format!("cannot open the clipboard: {e}"))?;
     // The clipboard stays on the main thread, as macOS requires.
-    if tray { tray::run(app, clips) } else { clips.run() }
-}
-
-#[cfg(target_os = "windows")]
-fn hide_console() {
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn FreeConsole() -> i32;
+    #[cfg(not(target_os = "windows"))]
+    if tray {
+        tray::run(app, clips)
     }
-    unsafe { FreeConsole() };
+    clips.run()
 }
-
-#[cfg(not(target_os = "windows"))]
-fn hide_console() {}
 
 fn main() -> ExitCode {
+    #[cfg(target_os = "windows")]
+    win::join_console();
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("[ClipSync] {e}");
+            say!("{e}");
+            #[cfg(target_os = "windows")]
+            win::alert(&e);
             ExitCode::FAILURE
         }
     }

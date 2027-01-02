@@ -70,6 +70,7 @@ pub use linux::Watcher;
 
 #[cfg(target_os = "linux")]
 mod linux {
+    use crate::journal::say;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::thread;
@@ -96,7 +97,7 @@ mod linux {
             // Same order as arboard, so we watch the clipboard that it reads.
             let wayland = on_wayland && (ext::start(&shared) || wlr::start(&shared));
             if !wayland && let Err(e) = x11::start(&shared) {
-                eprintln!("[ClipSync] No clipboard change events ({e}); polling instead");
+                say!("No clipboard change events ({e}); polling instead");
             }
             Self { shared, wayland }
         }
@@ -124,7 +125,7 @@ mod linux {
             let shared = Arc::clone(self);
             thread::spawn(move || {
                 body(&shared);
-                eprintln!("[ClipSync] Lost clipboard change events; polling instead");
+                say!("Lost clipboard change events; polling instead");
                 shared.alive.store(false, Ordering::Release);
             });
         }

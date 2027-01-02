@@ -5,6 +5,7 @@ import android.content.ContentValues;
 import android.content.IOnPrimaryClipChangedListener;
 import android.net.Uri;
 import android.os.Binder;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.FileObserver;
 import android.os.IBinder;
@@ -79,6 +80,7 @@ public class ClipSyncAndroid {
             log("No valid token in " + stateDir + "/token");
             System.exit(2);
         }
+        ClipPeer.deviceName = Build.MODEL.replaceAll("[\\r\\n]", " ");
         proto = new ClipProto(token);
         ctlKey = ClipProto.hex(ClipProto.random(16));
         writeFile("ctl.key", ctlKey);

@@ -109,15 +109,12 @@ jobs:
           - os: macos-latest
             label: macOS arm64
             asset: clipsync-desktop-macos-arm64
-            ext: ''
           - os: ubuntu-latest
             label: Linux x86_64
             asset: clipsync-desktop-linux-x86_64
-            ext: ''
           - os: windows-latest
             label: Windows x86_64
-            asset: clipsync-desktop-windows-x86_64.exe
-            ext: '.exe'
+            asset: clipsync-desktop-windows-x86_64.zip
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
@@ -149,12 +146,45 @@ jobs:
           sudo apt-get update && sudo apt-get install -y xvfb xclip
           python3 tests/e2e.py x11
 
+      - name: Two computers without a phone
+        if: runner.os == 'Linux'
+        run: sudo python3 tests/pair.py
+
       - name: Stage desktop binary
-        shell: bash
+        if: runner.os != 'Windows'
         run: |
           mkdir -p dist
-          cp "desktop/target/release/clipsync-desktop${{ matrix.ext }}" "dist/${{ matrix.asset }}"
-          ls -lh "dist/${{ matrix.asset }}"
+          cp desktop/target/release/clipsync-desktop "dist/${{ matrix.asset }}"
+          ls -lh dist
+
+      - name: Stage the Windows program with its WinUI runtime
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          ./package-windows.sh dist/ClipSync
+          (cd dist && 7z a -mx=9 "${{ matrix.asset }}" ClipSync >/dev/null && ls -lh "${{ matrix.asset }}")
+
+      - name: Setup JDK 17
+        if: runner.os == 'Windows'
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Click through the interface
+        if: runner.os == 'Windows'
+        timeout-minutes: 8
+        run: |
+          pip install --quiet pywinauto==0.6.9 pillow
+          python -X utf8 tests/gui.py dist/ClipSync screenshots
+
+      - name: Upload screenshots
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-screenshots
+          path: screenshots
+          if-no-files-found: ignore
 
       - name: Upload desktop artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -175,6 +205,7 @@ jobs:
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: release-assets
+          pattern: clipsync-*
           merge-multiple: true
 
       - name: Generate SHA256SUMS.txt

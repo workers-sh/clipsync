@@ -59,6 +59,10 @@ stop_daemon() {
   kill_daemon
 }
 
+install_dex() {
+  as_shell "cat > $STATE_DIR/clipsync.dex && chmod 0400 $STATE_DIR/clipsync.dex" < "$MODDIR/clipsync.dex"
+}
+
 start_daemon() {
   rm -f "$STOP_FLAG"
   if is_running; then
@@ -68,7 +72,7 @@ start_daemon() {
     echo "cannot run commands as the shell user" >&2
     return 1
   fi
-  as_shell "cat > $STATE_DIR/clipsync.dex && chmod 0400 $STATE_DIR/clipsync.dex" < "$MODDIR/clipsync.dex"
+  install_dex
   get_token | as_shell "cat > $STATE_DIR/token"
   as_shell "CLASSPATH=$STATE_DIR/clipsync.dex nohup app_process /system/bin ClipSyncAndroid --state-dir $STATE_DIR >>$LOG_FILE 2>&1 </dev/null &"
   sleep 0.6
@@ -120,6 +124,18 @@ case "$1" in
       echo "invalid"
     fi
     ;;
+  scan-start)
+    # For managers that give web pages no camera: take a photo with the camera app instead.
+    as_shell "mkdir -p $STATE_DIR && touch $STATE_DIR/scan.mark && am start -a android.media.action.STILL_IMAGE_CAMERA" >/dev/null 2>&1 && echo "ok"
+    ;;
+  scan-photo)
+    # Prints the newest photo taken since scan-start as a base64 JPEG, if there is one.
+    [ -f "$STATE_DIR/clipsync.dex" ] || install_dex
+    as_shell "
+      cd $STATE_DIR || exit 1
+      photo=\$(find /sdcard/DCIM /sdcard/Pictures -type f -newer scan.mark ! -name '.*' -exec ls -t {} + 2>/dev/null | head -n 1)
+      [ -n \"\$photo\" ] && CLASSPATH=$STATE_DIR/clipsync.dex app_process /system/bin ClipSyncPhoto \"\$photo\" 2>/dev/null"
+    ;;
   version)
     sed -n 's/^version=//p' "$MODDIR/module.prop"
     ;;
@@ -135,6 +151,6 @@ case "$1" in
     echo "cleared"
     ;;
   *)
-    echo "Usage: $0 {start|stop|restart|pause|resume|rediscover|cleanup|status|version|get-token|set-token TOKEN|logs|clear-logs|autoscreenshot-on|autoscreenshot-off|skipsensitive-on|skipsensitive-off}"
+    echo "Usage: $0 {start|stop|restart|pause|resume|rediscover|cleanup|status|version|get-token|set-token TOKEN|scan-start|scan-photo|logs|clear-logs|autoscreenshot-on|autoscreenshot-off|skipsensitive-on|skipsensitive-off}"
     ;;
 esac

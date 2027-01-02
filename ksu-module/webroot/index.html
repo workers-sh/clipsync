@@ -224,6 +224,23 @@
     box-shadow: 0 8px 24px rgba(0,0,0,0.45);
     z-index: 99;
   }
+  /* QR scanner */
+  .scan {
+    position: fixed; inset: 0; z-index: 50;
+    background: #000; display: none; flex-direction: column;
+    align-items: center; justify-content: center;
+  }
+  .scan.show { display: flex; }
+  .scan video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .scan-frame {
+    position: relative; width: min(68vw, 300px); aspect-ratio: 1;
+    border: 3px solid #fff; border-radius: 22px;
+    box-shadow: 0 0 0 100vmax rgba(0,0,0,0.5);
+  }
+  .scan-text, .scan-bar { position: absolute; left: 20px; right: 20px; text-align: center; }
+  .scan-text { top: max(48px, env(safe-area-inset-top)); font-size: 15px; font-weight: 600; }
+  .scan-bar { bottom: max(36px, env(safe-area-inset-bottom)); display: grid; gap: 8px; }
+
   .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 </style>
 </head>
@@ -322,7 +339,8 @@
       <input id="tokInput" type="password" placeholder="token">
       <button class="primary" style="flex:0 0 auto;padding:9px 14px" onclick="saveToken()">Сохранить</button>
     </div>
-    <div class="stat-sub" style="margin-top:8px;white-space:normal">На ПК запусти <b>clipsync-desktop --pair</b>, отсканируй QR камерой телефона и вставь текст сюда. Минимум 16 символов.</div>
+    <button class="success" style="width:100%;margin-top:8px" onclick="startScan()">Сканировать QR с компьютера</button>
+    <div class="stat-sub" style="margin-top:8px;white-space:normal">QR показывает ClipSync на ПК: страница «Подключение» в Windows или команда <b>clipsync-desktop --pair</b>. Можно и вписать токен вручную, от 16 символов.</div>
   </div>
 
   <!-- Logs -->
@@ -335,6 +353,16 @@
       </div>
     </div>
     <pre id="logBox" class="logbox">Загрузка логов...</pre>
+  </div>
+</div>
+
+<div id="scan" class="scan">
+  <video id="scanVideo" playsinline muted></video>
+  <div class="scan-frame"></div>
+  <div id="scanText" class="scan-text"></div>
+  <div class="scan-bar">
+    <button id="scanRetry" class="primary" onclick="photoScan()">Открыть камеру</button>
+    <button onclick="stopScan()">Закрыть</button>
   </div>
 </div>
 
@@ -551,6 +579,114 @@ async function saveToken() {
   toast(res.stdout.trim() === 'ok' ? 'Токен сохранён, демон перезапущен' : 'Не удалось сохранить токен');
   setTimeout(refreshStatus, 800);
 }
+
+// MARK: QR scanner. First the camera right on this page; a manager that gives web pages no
+// camera gets a detour through the camera app, whose newest photo is then read.
+let scan = null;
+
+function loadQrReader() {
+  if (window.jsQR) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = 'jsqr.js';
+    s.onload = resolve;
+    s.onerror = () => reject(new Error('jsqr.js'));
+    document.head.appendChild(s);
+  });
+}
+
+function readQr(source, w, h) {
+  const k = Math.min(1, 1000 / Math.max(w, h));
+  const c = document.createElement('canvas');
+  c.width = Math.round(w * k);
+  c.height = Math.round(h * k);
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(source, 0, 0, c.width, c.height);
+  const found = jsQR(g.getImageData(0, 0, c.width, c.height).data, c.width, c.height);
+  return found ? found.data.trim() : null;
+}
+
+function scanSay(text, withButton) {
+  document.getElementById('scanText').textContent = text;
+  document.getElementById('scanRetry').style.display = withButton ? '' : 'none';
+}
+
+async function startScan() {
+  const me = scan = { stream: null, photo: false };
+  document.getElementById('scan').classList.add('show');
+  scanSay('Включаю камеру...', false);
+  try {
+    await loadQrReader();
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'environment', width: { ideal: 1280 } }
+    });
+    if (scan !== me) return stream.getTracks().forEach(t => t.stop());
+    me.stream = stream;
+    const video = document.getElementById('scanVideo');
+    video.srcObject = stream;
+    await video.play();
+    scanSay('Наведите камеру на QR-код', false);
+    while (scan === me) {
+      if (video.videoWidth && await useQr(readQr(video, video.videoWidth, video.videoHeight))) return;
+      await new Promise(r => setTimeout(r, 150));
+    }
+  } catch (e) {
+    if (scan === me) scanSay('Менеджер не даёт странице камеру. Сфотографируйте QR обычной камерой и вернитесь сюда: код прочитается сам.', true);
+  }
+}
+
+function stopScan() {
+  if (scan && scan.stream) scan.stream.getTracks().forEach(t => t.stop());
+  scan = null;
+  document.getElementById('scanVideo').srcObject = null;
+  document.getElementById('scan').classList.remove('show');
+}
+
+/** Saves the token if that is what the code holds. */
+async function useQr(text) {
+  if (!text) return false;
+  if (!/^[a-zA-Z0-9._-]{16,}$/.test(text)) {
+    scanSay('Это не код ClipSync', !!(scan && scan.photo));
+    return false;
+  }
+  stopScan();
+  document.getElementById('tokInput').value = text;
+  await saveToken();
+  return true;
+}
+
+async function photoScan() {
+  if (!scan) return;
+  scan.photo = true;
+  scanSay('Сфотографируйте QR-код и вернитесь сюда', true);
+  const res = await ksuExec(`${CTL} scan-start`);
+  if (res.stdout.trim() !== 'ok') scanSay('Не удалось открыть камеру. Впишите токен вручную.', true);
+}
+
+async function readPhoto() {
+  const me = scan;
+  if (!me || !me.photo || me.reading || document.hidden) return;
+  me.reading = true;
+  scanSay('Ищу код на фото...', true);
+  let seen = false;
+  // The camera app may take a few seconds to save the photo.
+  for (let i = 0; i < 6 && scan === me && !document.hidden; i++) {
+    const data = (await ksuExec(`${CTL} scan-photo`)).stdout.trim();
+    if (data) {
+      seen = true;
+      const img = new Image();
+      img.src = 'data:image/jpeg;base64,' + data;
+      try {
+        await img.decode();
+        if (await useQr(readQr(img, img.naturalWidth, img.naturalHeight))) return;
+      } catch (e) {}
+    }
+    await new Promise(r => setTimeout(r, 1000));
+  }
+  me.reading = false;
+  if (scan === me) scanSay(seen ? 'Код на фото не найден. Снимите его ближе и ровнее.' : 'Новых фото нет. Сфотографируйте QR-код.', true);
+}
+document.addEventListener('visibilitychange', readPhoto);
 
 async function doAction(act, msg) {
   await ksuExec(`${CTL} ${act}`);

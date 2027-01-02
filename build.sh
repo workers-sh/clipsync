@@ -78,7 +78,7 @@ if [ "$BUILD_MODULE" -eq 1 ]; then
   mkdir -p "$DEX_WORK/classes" "$DEX_WORK/out"
   javac --release 11 -classpath "$ANDROID_JAR" -d "$DEX_WORK/classes" \
     "$ROOT/stubs/android/content/IOnPrimaryClipChangedListener.java" \
-    "$ROOT/ClipProto.java" "$ROOT/ClipPeer.java" "$ROOT/ClipSyncAndroid.java"
+    "$ROOT/ClipProto.java" "$ROOT/ClipPeer.java" "$ROOT/ClipSyncAndroid.java" "$ROOT/ClipSyncPhoto.java"
   "$ANDROID_BUILD_TOOLS/d8" --min-api 29 --lib "$ANDROID_JAR" \
     --output "$DEX_WORK/out" \
     $(find "$DEX_WORK/classes" -name '*.class')
@@ -117,9 +117,12 @@ if [ "$BUILD_DESKTOP" -eq 1 ]; then
     cd "$ROOT/desktop"
     cargo build --release --locked
   )
-  BIN_NAME="clipsync-desktop"
-  [ -f "$ROOT/desktop/target/release/clipsync-desktop.exe" ] && BIN_NAME="clipsync-desktop.exe"
-  cp -f "$ROOT/desktop/target/release/$BIN_NAME" "$OUT_DIR/$BIN_NAME"
-  ls -lh "$OUT_DIR/$BIN_NAME"
-  echo "==> Done desktop: $OUT_DIR/$BIN_NAME"
+  if [ -f "$ROOT/desktop/target/release/clipsync-desktop.exe" ]; then
+    "$ROOT/package-windows.sh" "$OUT_DIR/ClipSync"
+    echo "==> Done desktop: $OUT_DIR/ClipSync"
+  else
+    cp -f "$ROOT/desktop/target/release/clipsync-desktop" "$OUT_DIR/clipsync-desktop"
+    ls -lh "$OUT_DIR/clipsync-desktop"
+    echo "==> Done desktop: $OUT_DIR/clipsync-desktop"
+  fi
 fi

@@ -2,6 +2,7 @@
 
 use crate::App;
 use crate::config::home;
+use crate::journal::say;
 use crate::proto::{MAX_BYTES, sha256_hex};
 use crate::state::Clip;
 use crate::watch::Watcher;
@@ -68,10 +69,13 @@ impl ClipLoop {
     }
 
     pub fn tick(&mut self) {
-        while let Some(clip) = self.app.state.take_inbound() {
+        // What the user picked in the window goes to the clipboard, but not to the phones.
+        let picked = std::mem::take(&mut *self.app.picked.lock().unwrap());
+        let inbound = std::iter::from_fn(|| self.app.state.take_inbound()).collect::<Vec<_>>();
+        for clip in picked.into_iter().chain(inbound) {
             match self.apply(&clip) {
                 Ok(signature) => self.signature = signature,
-                Err(e) => eprintln!("[ClipSync] Cannot apply {} '{}': {e}", clip.kind, clip.name),
+                Err(e) => say!("Cannot apply {} '{}': {e}", clip.kind, clip.name),
             }
             if cfg!(any(target_os = "macos", target_os = "windows")) {
                 self.count = self.watcher.count();
@@ -81,7 +85,11 @@ impl ClipLoop {
         let count = self.watcher.count();
         let changed = count.is_some() && count != self.count;
         self.count = count;
-        if changed {
+        let forced = self.app.send_now.swap(false, Ordering::Relaxed);
+        if forced {
+            self.signature.clear();
+        }
+        if changed || forced {
             self.attempts = READ_ATTEMPTS;
         } else if count.is_none() && Instant::now() >= self.next_poll {
             self.attempts = 1;
@@ -110,8 +118,11 @@ impl ClipLoop {
             return;
         }
         match prepare(found) {
-            Ok(clip) => self.app.state.publish(clip),
-            Err(why) => eprintln!("[ClipSync] Not sent: {why}"),
+            Ok(mut clip) => {
+                clip.secret = self.watcher.is_sensitive();
+                self.app.state.publish(Arc::new(clip));
+            }
+            Err(why) => say!("Not sent: {why}"),
         }
     }
 
@@ -138,7 +149,7 @@ impl ClipLoop {
     }
 
     /// Puts a received clip into the clipboard and returns its signature.
-    fn apply(&mut self, clip: &Clip) -> Result<String, String> {
+    fn apply(&mut self, clip: &Arc<Clip>) -> Result<String, String> {
         let err = |e: arboard::Error| e.to_string();
         if clip.kind == "text" {
             let text = String::from_utf8(clip.data.clone()).map_err(|e| e.to_string())?;
@@ -164,7 +175,8 @@ impl ClipLoop {
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let path = dir.join(&clip.name);
         fs::write(&path, &clip.data).map_err(|e| e.to_string())?;
-        eprintln!("[ClipSync] Saved {}", path.display());
+        say!("Saved {}", path.display());
+        self.app.state.journal.saved(clip, path.clone());
         let files = [path];
         if self.clipboard.set().file_list(&files).is_ok() {
             return Ok(format!("files:{files:?}:{:?}", file_stamp(&files[0])));
@@ -187,6 +199,15 @@ fn text_signature(text: &str) -> String {
 
 fn image_signature(img: &ImageData) -> String {
     format!("image:{}x{}:{}", img.width, img.height, sha256_hex(&img.bytes))
+}
+
+/// Prepares a file the user handed to the window.
+#[cfg(target_os = "windows")]
+pub fn prepare_file(path: PathBuf) -> Result<Clip, String> {
+    if !path.is_file() {
+        return Err("folders are not supported".into());
+    }
+    prepare(Found::File(path))
 }
 
 fn prepare(found: Found) -> Result<Clip, String> {
@@ -225,6 +246,7 @@ fn prepare(found: Found) -> Result<Clip, String> {
         name,
         hash: sha256_hex(&data),
         data,
+        secret: false,
     })
 }
 
@@ -269,28 +291,29 @@ fn kind_and_mime(path: &Path) -> (&'static str, &'static str) {
     }
 }
 
-fn downloads_dir() -> PathBuf {
+pub fn downloads_dir() -> PathBuf {
     home().join("Downloads").join("ClipSync")
 }
 
-/// Deletes received files older than `keep_hours`; 0 keeps them forever.
-pub fn start_cleanup(keep_hours: u64) {
-    if keep_hours == 0 {
-        return;
-    }
-    let max_age = Duration::from_secs(keep_hours.saturating_mul(3600));
+/// Deletes received files older than the setting; 0 keeps them forever.
+pub fn start_cleanup(app: Arc<App>) {
     thread::spawn(move || {
         loop {
-            let removed = remove_older(&downloads_dir(), max_age);
-            if removed > 0 {
-                eprintln!("[ClipSync] Removed {removed} received file(s) older than {keep_hours} h");
+            let keep_hours = app.config().keep_hours;
+            if keep_hours > 0 {
+                let max_age = Duration::from_secs(keep_hours.saturating_mul(3600));
+                let removed = remove_older(&downloads_dir(), max_age);
+                if removed > 0 {
+                    say!("Removed {removed} received file(s) older than {keep_hours} h");
+                }
             }
-            thread::sleep(Duration::from_secs(3600));
+            // Often enough for a changed setting to take effect soon.
+            thread::sleep(Duration::from_secs(600));
         }
     });
 }
 
-fn remove_older(dir: &Path, max_age: Duration) -> usize {
+pub fn remove_older(dir: &Path, max_age: Duration) -> usize {
     let Ok(entries) = fs::read_dir(dir) else {
         return 0;
     };

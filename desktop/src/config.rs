@@ -19,7 +19,13 @@ pub fn home() -> PathBuf {
         .map_or_else(|| ".".into(), PathBuf::from)
 }
 
-fn path() -> PathBuf {
+/// The name goes into "key=value" lines and over the network.
+pub fn id_is_ok(id: &str) -> bool {
+    (1..=64).contains(&id.len()) && !id.chars().any(|c| c.is_control() || c == '=')
+}
+
+/// The folder with our settings.
+pub fn dir() -> PathBuf {
     let base = if cfg!(target_os = "windows") {
         env::var_os("APPDATA").map_or_else(home, PathBuf::from)
     } else if cfg!(target_os = "macos") {
@@ -29,7 +35,11 @@ fn path() -> PathBuf {
             .filter(|v| !v.is_empty())
             .map_or_else(|| home().join(".config"), PathBuf::from)
     };
-    base.join("clipsync").join("config")
+    base.join("clipsync")
+}
+
+fn path() -> PathBuf {
+    dir().join("config")
 }
 
 impl Config {

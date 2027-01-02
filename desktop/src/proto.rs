@@ -19,7 +19,7 @@ pub const MIN_TOKEN_LEN: usize = 16;
 
 const KDF_SALT: &[u8] = b"clipsync-v2";
 const KDF_ROUNDS: u32 = 100_000;
-const NONCE_LEN: usize = 12;
+pub const NONCE_LEN: usize = 12;
 const TAG_LEN: usize = 16;
 const MAC_LEN: usize = 32;
 
@@ -125,6 +125,33 @@ impl Keys {
         seal(&self.resp, &nonce, &resp_aad(op, req_nonce), header, data)
     }
 
+    pub fn auth(&self, op: &str, nonce: &[u8], len: usize) -> [u8; 32] {
+        hmac32(&self.auth, &[op.as_bytes(), b"|", nonce, len.to_string().as_bytes()])
+    }
+
+    pub fn seal_request(&self, op: &str, nonce: &[u8; NONCE_LEN], header: &Header) -> Vec<u8> {
+        seal(&self.req, nonce, format!("req|{op}").as_bytes(), header, &[])
+    }
+
+    pub fn open_response(&self, op: &str, req_nonce: &[u8], body: Vec<u8>) -> Option<Frame> {
+        open(&self.resp, &resp_aad(op, req_nonce), body)
+    }
+
+    /// Returns the port and the name from another computer's beacon.
+    pub fn parse_beacon(&self, pkt: &[u8]) -> Option<(u16, String)> {
+        const FIXED: usize = 4 + DISC_NONCE_LEN + 2 + 1;
+        if pkt.len() < FIXED + MAC_LEN || !pkt.starts_with(MAGIC_BEACON) {
+            return None;
+        }
+        let (body, mac) = pkt.split_at(pkt.len() - MAC_LEN);
+        if body.len() != FIXED + usize::from(body[FIXED - 1]) {
+            return None;
+        }
+        hmac(&self.disc, &[body]).verify_slice(mac).ok()?;
+        let port = u16::from_be_bytes([body[FIXED - 3], body[FIXED - 2]]);
+        Some((port, String::from_utf8(body[FIXED..].to_vec()).ok()?))
+    }
+
     /// Returns the nonce of a valid phone probe.
     pub fn parse_probe(&self, pkt: &[u8]) -> Option<[u8; DISC_NONCE_LEN]> {
         if pkt.len() != 4 + DISC_NONCE_LEN + MAC_LEN || !pkt.starts_with(MAGIC_PROBE) {
@@ -139,7 +166,7 @@ impl Keys {
         self.announce(MAGIC_REPLY, nonce, port, id)
     }
 
-    /// A beacon only makes the phone probe us; it never changes a peer address.
+    /// Announces us. Being replayable, it proves nothing: whoever hears it must greet us first.
     pub fn beacon(&self, port: u16, id: &str) -> Vec<u8> {
         self.announce(MAGIC_BEACON, &random(), port, id)
     }
@@ -241,6 +268,11 @@ mod tests {
             assert!(!pkt.windows(TOKEN.len()).any(|w| w == TOKEN.as_bytes()));
             assert!(k.parse_probe(&pkt).is_none());
         }
+        let beacon = k.beacon(45891, "ноут");
+        assert_eq!(k.parse_beacon(&beacon), Some((45891, "ноут".into())));
+        assert!(k.parse_beacon(&k.reply(&[1; 16], 1, "pc")).is_none());
+        assert!(k.parse_beacon(&beacon[..beacon.len() - 1]).is_none());
+        assert!(Keys::derive("another-token-000000").parse_beacon(&beacon).is_none());
         let mut probe = b"CS2P".to_vec();
         probe.extend_from_slice(&[3; 16]);
         let mac = hmac32(&k.disc, &[&probe]);

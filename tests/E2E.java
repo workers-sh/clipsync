@@ -5,7 +5,7 @@ import java.util.Arrays;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
-/** Plays the phone against a running desktop daemon; driven by tests/e2e.sh. */
+/** Plays the phone against a running desktop daemon; driven by tests/e2e.py and tests/gui.py. */
 public class E2E {
     static volatile boolean paused;
     static final LinkedBlockingQueue<String> events = new LinkedBlockingQueue<>();
@@ -45,6 +45,7 @@ public class E2E {
         ClipProto.Announce a = discover(proto);
         System.out.println(a == null ? "discovery none" : "discovery " + a.id);
         ClipPeer peer = new ClipPeer(a == null ? args[1] : a.id, "127.0.0.1", 45891, proto, HOST);
+        ClipPeer.deviceName = "Test Phone";
         peer.start();
         Thread out = new Thread(() -> {
             try {

@@ -67,6 +67,9 @@ final class ClipPeer {
         }
     }
 
+    /** How the computers show this phone. */
+    static volatile String deviceName = "";
+
     final String id;
     volatile String ip;
     volatile int port;
@@ -173,7 +176,7 @@ final class ClipPeer {
         synchronized (sessionLock) {
             if (session != null) return session;
             long sent = nowMs();
-            ClipProto.Frame r = exchange("hello", new ClipProto.Frame(), 10_000);
+            ClipProto.Frame r = exchange("hello", new ClipProto.Frame().put("name", deviceName), 10_000);
             if (!id.equals(r.get("id", ""))) throw new IOException("another computer is at " + ip);
             String epoch = r.get("epoch", "");
             if (lastEpoch == null) {

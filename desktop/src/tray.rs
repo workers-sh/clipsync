@@ -1,7 +1,8 @@
-//! Tray icon with the few settings worth a click.
+//! Tray icon for Linux and macOS with the few settings worth a click.
 
 use crate::App;
 use crate::clip::ClipLoop;
+use crate::journal::say;
 use std::sync::Arc;
 
 #[cfg(target_os = "linux")]
@@ -19,7 +20,7 @@ pub fn run(app: Arc<App>, clips: ClipLoop) -> ! {
             "ClipSync".into()
         }
         fn icon_name(&self) -> String {
-            "edit-paste".into()
+            "edit-paste-symbolic".into() // drawn in the colour of the panel
         }
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
             let check = |label: &str, checked: bool, toggle: fn(&App)| {
@@ -51,11 +52,11 @@ pub fn run(app: Arc<App>, clips: ClipLoop) -> ! {
     let _handle = Tray(app)
         .assume_sni_available(true)
         .spawn()
-        .map_err(|e| eprintln!("[ClipSync] No tray icon: {e}"));
+        .map_err(|e| say!("No tray icon: {e}"));
     clips.run()
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(target_os = "macos")]
 pub fn run(app: Arc<App>, clips: ClipLoop) -> ! {
     use crate::clip::TICK;
     use std::time::Instant;
@@ -64,6 +65,7 @@ pub fn run(app: Arc<App>, clips: ClipLoop) -> ! {
     use winit::application::ApplicationHandler;
     use winit::event::{StartCause, WindowEvent};
     use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+    use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
     use winit::window::WindowId;
 
     struct Items {
@@ -86,13 +88,13 @@ pub fn run(app: Arc<App>, clips: ClipLoop) -> ! {
         let autostart = CheckMenuItem::new("Start at login", true, crate::config::autostart::is_on(), None);
         let quit = MenuItem::new("Quit", true, None);
         let menu = Menu::with_items(&[&pause, &sensitive, &autostart, &PredefinedMenuItem::separator(), &quit])?;
-        let png = image::load_from_memory(include_bytes!("../../docs/assets/icon.png"))?;
-        let rgba = png.thumbnail(64, 64).to_rgba8();
+        let rgba = image::load_from_memory(include_bytes!("../assets/tray-mac.png"))?.to_rgba8();
         let (w, h) = rgba.dimensions();
         let icon = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_tooltip("ClipSync")
             .with_icon(Icon::from_rgba(rgba.into_raw(), w, h)?)
+            .with_icon_as_template(true) // macOS recolours it for the menu bar
             .build()?;
         Ok(Items { _icon: icon, pause, sensitive, autostart, quit })
     }
@@ -102,7 +104,7 @@ pub fn run(app: Arc<App>, clips: ClipLoop) -> ! {
             // macOS wants the icon created once the event loop is running.
             if cause == StartCause::Init {
                 self.items = build(&self.app)
-                    .map_err(|e| eprintln!("[ClipSync] No tray icon: {e}"))
+                    .map_err(|e| say!("No tray icon: {e}"))
                     .ok();
             }
         }
@@ -129,20 +131,16 @@ pub fn run(app: Arc<App>, clips: ClipLoop) -> ! {
     }
 
     let mut builder = EventLoop::builder();
-    #[cfg(target_os = "macos")]
-    {
-        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
-        builder.with_activation_policy(ActivationPolicy::Accessory); // no Dock icon
-    }
+    builder.with_activation_policy(ActivationPolicy::Accessory); // no Dock icon
     let event_loop = match builder.build() {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("[ClipSync] No tray icon: {e}");
+            say!("No tray icon: {e}");
             clips.run()
         }
     };
     let mut handler = Handler { app, clips, items: None };
     let result = event_loop.run_app(&mut handler);
-    eprintln!("[ClipSync] Event loop ended: {result:?}");
+    say!("Event loop ended: {result:?}");
     std::process::exit(1)
 }
