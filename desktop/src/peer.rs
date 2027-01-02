@@ -8,11 +8,13 @@ use crate::state::Accepted;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Error, Read, Result, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const MAX_PEERS: usize = 8;
+const FORGET_AFTER: Duration = Duration::from_secs(10 * 60);
 /// A clip older than this is no news to a computer that has just woken up.
 const MAX_AGE_MS: u64 = 5 * 60 * 1000;
 /// Longer than the other side holds a request open, plus the time for a large clip.
@@ -28,6 +30,8 @@ struct Peer {
     addr: Mutex<(SocketAddr, Instant)>,
     /// What we have already seen of its clips.
     last: Mutex<Option<Position>>,
+    /// Its thread has ended; the next beacon starts anew.
+    gone: AtomicBool,
 }
 
 struct Position {
@@ -46,7 +50,8 @@ impl Peers {
     /// Called for every beacon of another computer, which comes every few seconds.
     pub fn heard(&self, server: &Arc<Server>, me: &Arc<Identity>, id: &str, addr: SocketAddr) {
         let mut peers = self.0.lock().unwrap();
-        peers.retain(|_, p| Arc::ptr_eq(&p.me, me)); // the rest belonged to our former token
+        // The rest belonged to our former token, or was switched off or renamed long ago.
+        peers.retain(|_, p| Arc::ptr_eq(&p.me, me) && !p.gone.load(Ordering::Acquire));
         if let Some(peer) = peers.get(id) {
             *peer.addr.lock().unwrap() = (addr, Instant::now());
             return;
@@ -59,6 +64,7 @@ impl Peers {
             me: Arc::clone(me),
             addr: Mutex::new((addr, Instant::now())),
             last: Mutex::default(),
+            gone: AtomicBool::new(false),
         });
         let (server, p) = (Arc::clone(server), Arc::clone(&peer));
         if thread::Builder::new().spawn(move || p.run(&server)).is_ok() {
@@ -76,6 +82,10 @@ impl Peer {
                 return;
             }
             let (addr, heard) = *self.addr.lock().unwrap();
+            if session.is_none() && heard.elapsed() > FORGET_AFTER {
+                self.gone.store(true, Ordering::Release);
+                return;
+            }
             // Switched off or gone elsewhere: keep quiet until its next beacon.
             if server.state.is_paused() || (session.is_none() && heard.elapsed() > Duration::from_secs(10)) {
                 thread::sleep(Duration::from_millis(500));
@@ -212,7 +222,6 @@ fn number(frame: &Frame, key: &str) -> u64 {
 mod tests {
     use super::*;
     use crate::state::{Clip, SyncState};
-    use std::sync::atomic::Ordering;
 
     const TOKEN: &str = "0123456789abcdef";
 

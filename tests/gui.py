@@ -8,6 +8,7 @@ import os, queue, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 import win32clipboard
+import win32gui
 from PIL import Image, ImageGrab
 from pywinauto import Desktop
 
@@ -105,6 +106,27 @@ def click(auto_id):
     time.sleep(0.5)
 
 
+def tray_icon():
+    """Windows 11 hides new icons behind an arrow."""
+    def go():
+        tray = Desktop(backend="uia").window(class_name="TopLevelWindowForOverflowXamlIsland")
+        if not tray.exists(timeout=0.2) or not tray.is_visible():
+            bar = Desktop(backend="uia").window(class_name="Shell_TrayWnd")
+            bar.child_window(title="Show Hidden Icons").click_input()
+            time.sleep(1)
+        return tray.child_window(title_re="ClipSync.*", control_type="Button").wrapper_object()
+    return wait("the tray icon", go)
+
+
+def menu_item(text):
+    for w in Desktop(backend="uia").windows():
+        if w.process_id() in [p.pid for p in procs]:
+            for c in w.descendants(control_type="MenuItem"):
+                if c.window_text().endswith(text):
+                    return c
+    return None
+
+
 def texts():
     return "\n".join(c.window_text() for c in window().descendants())
 
@@ -139,6 +161,7 @@ def main():
     step("the window opens on the pairing page")
     pc = start("--token", TOKEN, "--id", "pc")
     window().wait("visible", timeout=30)
+    win32gui.MoveWindow(window().handle, 0, 0, 1024, 720, True)
     find("qr")
     shot("1-pairing")
     assert TOKEN not in texts(), "the token must be hidden at first"
@@ -248,10 +271,25 @@ def main():
     window().wait("visible", timeout=10)
     go("overview")
     shot("10-dark")
-    ImageGrab.grab().save(SHOTS / "11-desktop.png")
+
+    step("tray: icon, menu, quit")
+    for light in (1, 0):
+        subprocess.run(["reg", "add", key, "/v", "SystemUsesLightTheme", "/t", "REG_DWORD", "/d", str(light), "/f"],
+                       check=True)
+        # Explorer repaints the taskbar when told about the change.
+        win32gui.SendMessageTimeout(0xFFFF, 0x1A, 0, "ImmersiveColorSet", 2, 2000)
+        time.sleep(1.5)
+        icon = tray_icon()
+        icon.click_input(button="right")
+        menu = wait("the menu opens", lambda: menu_item("Пауза"))
+        ImageGrab.grab().save(SHOTS / f"11-tray-{'light' if light else 'dark'}.png")
+        menu.click_input()
+        wait("the menu acts", lambda: ("На паузе" in texts()) == bool(light))
+    tray_icon().click_input(button="right")
+    wait("the menu opens", lambda: menu_item("Выход")).click_input()
+    assert pc.wait(10) == 0
     crash = tmp / "clipsync/crash.txt"
     assert not crash.exists(), crash.read_text()
-    assert pc.poll() is None
     print("OK")
 
 

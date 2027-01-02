@@ -109,6 +109,8 @@ pub struct MainWindow {
     qr: (String, EncodedImage),
     question: Option<Question>,
     notice: Option<(InfoBarSeverity, String)>,
+    /// In ticks.
+    notice_age: u32,
     /// `None` while being made, or if the image cannot be read.
     thumbnails: HashMap<u64, Option<EncodedImage>>,
 }
@@ -135,6 +137,7 @@ impl Component for MainWindow {
             token_shown: false,
             question: None,
             notice: None,
+            notice_age: 0,
             thumbnails: HashMap::new(),
             app,
         }
@@ -142,11 +145,17 @@ impl Component for MainWindow {
 
     fn update(&mut self, message: Message, context: &ComponentContext<Self>) {
         let journal = &self.app.state.journal;
+        if !matches!(message, Message::Tick) {
+            self.notice_age = 0;
+        }
         let find = |id: u64| journal.entries().into_iter().find(|e| e.id == id);
         match message {
             Message::Tick => self.tick(context),
             Message::Go(tag) => {
                 if let Some(page) = PAGES.iter().find(|p| Some(p.1) == tag.as_deref()) {
+                    if self.page != page.0 {
+                        self.notice = None;
+                    }
                     self.page = page.0;
                     self.make_thumbnails(context);
                 }
@@ -283,7 +292,7 @@ impl Component for MainWindow {
         context.window_visuals(
             WindowVisuals::new()
                 .backdrop(SystemBackdrop::Mica)
-                .client_size(980.0, 700.0)
+                .client_size(1060.0, 720.0)
                 .constraints(WindowConstraints {
                     min_width: Some(640.0),
                     min_height: Some(480.0),
@@ -354,6 +363,12 @@ impl MainWindow {
         self.ticks += 1;
         if self.ticks.is_multiple_of(20) {
             self.address = local_address();
+        }
+        // Good news need not be closed by hand.
+        match &self.notice {
+            Some((InfoBarSeverity::Success, _)) if self.notice_age >= 10 => self.notice = None,
+            Some(_) => self.notice_age += 1,
+            None => self.notice_age = 0,
         }
         let revision = journal::revision();
         if revision == self.revision {
@@ -554,7 +569,7 @@ impl MainWindow {
                 .content(Image::new().source_data(png.clone()).stretch(Stretch::Uniform))
                 .into(),
             _ => icon(match clip.kind.as_str() {
-                "text" => Symbol::Character,
+                "text" => Symbol::Font,
                 "image" => Symbol::Pictures,
                 _ => Symbol::Document,
             })
@@ -903,10 +918,15 @@ fn stat(label: &str, count: u32, size: u64) -> Border {
 fn device_card(ip: IpAddr, d: &Device) -> Border {
     let online = is_online(d);
     let seen = if online { "на связи".into() } else { format!("был на связи {}", ago(d.last_seen)) };
-    let what = if d.computer { Symbol::World } else { Symbol::CellPhone };
+    const LAPTOP: &str = "\u{E7F8}";
+    let picture: View = if d.computer {
+        FontIcon::new().glyph(LAPTOP).font_size(20.0).into()
+    } else {
+        icon(Symbol::CellPhone).into()
+    };
     let counts = format!("↑ {}   ↓ {}", d.took, d.gave);
     card(row(
-        icon(what),
+        picture,
         &name(ip, d),
         &format!("{ip} · {seen}"),
         StackPanel::new().orientation(Orientation::Horizontal).spacing(12.0).children((
