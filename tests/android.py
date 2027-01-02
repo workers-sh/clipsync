@@ -53,7 +53,8 @@ def wait(what, check, seconds=15):
     end, last = time.time() + seconds, None
     while time.time() < end:
         try:
-            if value := check():
+            value = check()
+            if value is not None and value is not False and value != "":
                 return value
         except Exception as e:
             last = e
@@ -152,7 +153,7 @@ def main():
     assert shell(f"pm path {APP}").startswith("package:"), shell(f"cat {MOD}/app.log")
     assert "--app-uid" in shell("ps -ef | grep ClipSyncAndroid | grep -v grep")
     assert shell("cat /data/local/tmp/clipsync/tokens") == OLD_TOKEN, "the old token moves over"
-    assert f"{APP}/.ClipTile" in shell("settings get secure sysui_qs_tiles"), shell(f"cat {MOD}/app.log")
+    wait("the tile is added", lambda: f"{APP}/.ClipTile" in shell("settings get secure sysui_qs_tiles"))
     assert APP not in shell("cmd package query-activities -a android.intent.action.MAIN "
                             "-c android.intent.category.LAUNCHER --brief")
 
@@ -262,6 +263,7 @@ except BaseException:
                  lambda: print("== screen\n" + "\n".join(filter(None, map(label, nodes())))),
                  lambda: print("== agent\n" + shell("tail -n 60 /data/local/tmp/clipsync/clipsync.log")),
                  lambda: print("== install\n" + shell(f"cat {MOD}/app.log")),
+                 lambda: print("== tiles\n" + shell("settings get secure sysui_qs_tiles; ls -la " + MOD)),
                  lambda: print("== logcat\n" + shell("logcat -d -t 2000 | grep -i -E 'clipsync|AndroidRuntime|avc.*clipsync' | tail -n 60")),
                  lambda: print("== emulator\n" + (tmp / "emulator.log").read_text(errors="replace")[-3000:]),
                  lambda: print("== computer\n" + (tmp / "pc.log").read_text(errors="replace")[-3000:])):

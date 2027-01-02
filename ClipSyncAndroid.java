@@ -495,7 +495,7 @@ public class ClipSyncAndroid {
         });
     }
 
-    /** IContentProvider.call: Android 10 takes the package, 11 adds a tag, 12 an AttributionSource. */
+    /** IContentProvider.call: the package, then also a tag and the authority, since 12 an AttributionSource. */
     private static void callProvider(Object provider, String method, Bundle extras) throws ReflectiveOperationException {
         for (Method m : provider.getClass().getMethods()) {
             if (!m.getName().equals("call")) continue;
@@ -503,8 +503,10 @@ public class ClipSyncAndroid {
                 m.invoke(provider, attributionSource, APP_LINK, method, null, extras);
             } else if (m.getParameterCount() == 6) {
                 m.invoke(provider, CALLING_PKG, null, APP_LINK, method, null, extras);
-            } else {
+            } else if (m.getParameterCount() == 5) {
                 m.invoke(provider, CALLING_PKG, APP_LINK, method, null, extras);
+            } else {
+                m.invoke(provider, CALLING_PKG, method, null, extras);
             }
             return;
         }
