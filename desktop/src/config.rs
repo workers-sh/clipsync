@@ -38,6 +38,12 @@ pub fn dir() -> PathBuf {
     base.join("clipsync")
 }
 
+/// The folder with the clip history, which stays on this computer.
+#[cfg(target_os = "windows")]
+pub fn history_dir() -> PathBuf {
+    env::var_os("LOCALAPPDATA").map_or_else(dir, |d| PathBuf::from(d).join("clipsync")).join("history")
+}
+
 fn path() -> PathBuf {
     dir().join("config")
 }

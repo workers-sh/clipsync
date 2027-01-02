@@ -9,7 +9,6 @@ use crate::journal::{self, say};
 use crate::{App, clip, proto, win};
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::{fs, thread};
@@ -34,7 +33,7 @@ pub fn run(app: Arc<App>, show: bool) -> Result<(), String> {
         say!("Crash: {info}");
         let _ = fs::write(config::dir().join("crash.txt"), info.to_string());
     }));
-    app.state.journal.keep_clips.store(true, Ordering::Relaxed);
+    app.state.journal.open_history(config::history_dir());
     // The program may have been unpacked elsewhere since autostart was turned on.
     if autostart::is_on()
         && let Err(e) = autostart::set(true)
@@ -45,7 +44,9 @@ pub fn run(app: Arc<App>, show: bool) -> Result<(), String> {
     start_clipboard(Arc::clone(&app));
 
     let icons = Icons::unpack().map_err(|e| format!("cannot write the icons: {e}"))?;
+    let state = Arc::clone(&app.state);
     ui::App::run_application::<Shell>(Input { app, icons, show }).map_err(|e| format!("cannot show the window: {e}"))?;
+    state.journal.flush();
     std::process::exit(0) // the other threads never end by themselves
 }
 

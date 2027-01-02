@@ -5,6 +5,7 @@ mod clip;
 mod config;
 #[cfg(target_os = "windows")]
 mod gui;
+mod history;
 mod journal;
 mod net;
 mod peer;

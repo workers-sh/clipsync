@@ -11,6 +11,7 @@ Works with 2.0.0 on the other side, but computers sync with each other only if a
 
 ### Added
 - Windows: a WinUI 3 window with devices, history, pairing by QR code, settings and log. Closing it leaves ClipSync in the tray; starting the program again brings it back. A file can be dropped onto the window to send it.
+- Windows: the clip history is kept on disk (`%LOCALAPPDATA%\clipsync\history`) and survives restarts, with no age limit; the oldest clips go only past 10,000 or 2 GB. What a password manager marks as secret is never written to disk.
 - Computers with the same token sync with each other directly, without a phone.
 - The WebUI on the phone scans the QR code itself. If the manager gives web pages no camera, it reads a photo taken with the camera app.
 - Computers show the phone's model instead of only its address.

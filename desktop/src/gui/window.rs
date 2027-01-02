@@ -18,7 +18,10 @@ use windows_reactor::*;
 const REFRESH: Duration = Duration::from_millis(500);
 /// A device asks for clips at least every 25 s while it is awake.
 const ONLINE: Duration = Duration::from_secs(40);
+/// History rows to show at first and to add at a time.
+const HISTORY_STEP: usize = 50;
 const SHOWN_LINES: usize = 200;
+const UNREADABLE: &str = "Не удалось прочитать запись: её файл удалён или занят.";
 const PROJECT: &str = "https://github.com/workers-sh/clipsync";
 
 pub fn is_online(device: &Device) -> bool {
@@ -61,6 +64,7 @@ const PAGES: [(Page, &str, &str, Symbol); 5] = [
 enum Question {
     NewToken,
     DeleteFiles,
+    ClearHistory,
 }
 
 #[derive(Clone)]
@@ -87,7 +91,8 @@ pub enum Message {
     Resend(u64),
     ShowFile(u64),
     Thumbnail(u64, Option<Vec<u8>>),
-    ClearHistory,
+    Forget(u64),
+    MoreHistory,
     OpenFolder,
     CopyLog,
     ClearLog,
@@ -113,6 +118,7 @@ pub struct MainWindow {
     notice_age: u32,
     /// `None` while being made, or if the image cannot be read.
     thumbnails: HashMap<u64, Option<EncodedImage>>,
+    history_shown: usize,
 }
 
 impl Component for MainWindow {
@@ -139,6 +145,7 @@ impl Component for MainWindow {
             notice: None,
             notice_age: 0,
             thumbnails: HashMap::new(),
+            history_shown: HISTORY_STEP,
             app,
         }
     }
@@ -148,13 +155,13 @@ impl Component for MainWindow {
         if !matches!(message, Message::Tick) {
             self.notice_age = 0;
         }
-        let find = |id: u64| journal.entries().into_iter().find(|e| e.id == id);
         match message {
             Message::Tick => self.tick(context),
             Message::Go(tag) => {
                 if let Some(page) = PAGES.iter().find(|p| Some(p.1) == tag.as_deref()) {
                     if self.page != page.0 {
                         self.notice = None;
+                        self.history_shown = HISTORY_STEP;
                     }
                     self.page = page.0;
                     self.make_thumbnails(context);
@@ -211,7 +218,11 @@ impl Component for MainWindow {
                 self.notice = Some((InfoBarSeverity::Success, "Токен скопирован.".into()));
             }
             Message::Ask(what) => {
-                self.question = Some(if what == "token" { Question::NewToken } else { Question::DeleteFiles });
+                self.question = Some(match what {
+                    "token" => Question::NewToken,
+                    "history" => Question::ClearHistory,
+                    _ => Question::DeleteFiles,
+                });
             }
             Message::Answered(yes) => match self.question.take() {
                 Some(Question::NewToken) if yes => {
@@ -221,6 +232,10 @@ impl Component for MainWindow {
                 Some(Question::DeleteFiles) if yes => {
                     let n = clip::remove_older(&clip::downloads_dir(), Duration::ZERO);
                     self.notice = Some((InfoBarSeverity::Success, format!("Удалено файлов: {n}.")));
+                }
+                Some(Question::ClearHistory) if yes => {
+                    journal.clear_entries();
+                    self.thumbnails.clear();
                 }
                 _ => {}
             },
@@ -248,28 +263,29 @@ impl Component for MainWindow {
                 say!("Not sent: {why}");
                 self.fail("Не отправлено: это папка, пустой файл или файл больше 25 МБ.");
             }
-            Message::Copy(id) => {
-                if let Some(e) = find(id) {
-                    self.app.picked.lock().unwrap().push(e.clip);
+            Message::Copy(id) => match journal.clip(id) {
+                Some(clip) => {
+                    self.app.picked.lock().unwrap().push(clip);
                     self.notice = Some((InfoBarSeverity::Success, "Скопировано в буфер обмена.".into()));
                 }
-            }
-            Message::Resend(id) => {
-                if let Some(e) = find(id) {
-                    self.app.state.publish(e.clip);
-                }
-            }
+                None => self.fail(UNREADABLE),
+            },
+            Message::Resend(id) => match journal.clip(id) {
+                Some(clip) => self.app.state.publish(clip),
+                None => self.fail(UNREADABLE),
+            },
             Message::ShowFile(id) => {
-                if let Some(path) = find(id).and_then(|e| e.path) {
+                if let Some(path) = journal.entry(id).and_then(|e| e.path) {
                     win::show_in_folder(&path);
                 }
             }
             Message::Thumbnail(id, png) => {
                 self.thumbnails.insert(id, png.map(EncodedImage::new));
             }
-            Message::ClearHistory => {
-                journal.clear_entries();
-                self.thumbnails.clear();
+            Message::Forget(id) => journal.delete_entry(id),
+            Message::MoreHistory => {
+                self.history_shown += HISTORY_STEP;
+                self.make_thumbnails(context);
             }
             Message::OpenFolder => {
                 let dir = clip::downloads_dir();
@@ -386,12 +402,15 @@ impl MainWindow {
         if self.page != Page::History {
             return;
         }
-        let entries = self.app.state.journal.entries();
+        let (entries, _) = self.app.state.journal.entries(self.history_shown);
         self.thumbnails.retain(|id, _| entries.iter().any(|e| e.id == *id));
         for e in entries {
-            if e.clip.kind == "image" && !self.thumbnails.contains_key(&e.id) {
+            if e.kind == "image" && e.secret.is_none() && !self.thumbnails.contains_key(&e.id) {
                 self.thumbnails.insert(e.id, None);
-                context.spawn_background(move |_| Message::Thumbnail(e.id, thumbnail(&e.clip.data)));
+                let app = Arc::clone(&self.app);
+                context.spawn_background(move |_| {
+                    Message::Thumbnail(e.id, app.state.journal.clip(e.id).and_then(|c| thumbnail(&c.data)))
+                });
             }
         }
     }
@@ -532,7 +551,7 @@ impl MainWindow {
     }
 
     fn history(&self, context: Context) -> View {
-        let entries = self.app.state.journal.entries();
+        let (entries, total) = self.app.state.journal.entries(self.history_shown);
         if entries.is_empty() {
             return card(row(
                 icon(Symbol::Clock),
@@ -543,24 +562,32 @@ impl MainWindow {
             .into();
         }
         let head = Grid::new().columns([GridLength::STAR, GridLength::Auto]).children((
-            note("Хранится только в памяти и пропадает после выхода из программы.").vertical_alignment(VerticalAlignment::Center),
+            note(&format!("Записей: {total}. Хранятся на этом компьютере без срока, пароли на диск не пишутся.")).vertical_alignment(VerticalAlignment::Center),
             Button::new()
                 .content("Очистить")
                 .grid_column(1)
-                .on_click(context.message(Message::ClearHistory))
+                .on_click(context.message(Message::Ask("history")))
                 .automation_id("clear-history"),
         ));
         let paused = self.app.state.is_paused();
-        let devices: HashMap<_, _> = self.app.state.journal.devices().into_iter().collect();
         let rows: Vec<_> = entries
             .iter()
-            .map(|e| keyed(e.id, self.entry(e, &devices, paused, context)))
+            .map(|e| keyed(e.id, self.entry(e, paused, context)))
             .collect();
-        stack((head, StackPanel::new().spacing(4.0).keyed_children(rows)))
+        let more: View = if total > entries.len() {
+            Button::new()
+                .content("Показать ещё")
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .on_click(context.message(Message::MoreHistory))
+                .automation_id("more-history")
+                .into()
+        } else {
+            StackPanel::new().into()
+        };
+        stack((head, StackPanel::new().spacing(4.0).keyed_children(rows), more))
     }
 
-    fn entry(&self, e: &Entry, devices: &HashMap<IpAddr, Device>, paused: bool, context: Context) -> View {
-        let clip = &e.clip;
+    fn entry(&self, e: &Entry, paused: bool, context: Context) -> View {
         let picture: View = match self.thumbnails.get(&e.id) {
             Some(Some(png)) => Border::new()
                 .corner_radius(4.0)
@@ -568,26 +595,26 @@ impl MainWindow {
                 .height(36.0)
                 .content(Image::new().source_data(png.clone()).stretch(Stretch::Uniform))
                 .into(),
-            _ => icon(match clip.kind.as_str() {
+            _ => icon(match e.kind.as_str() {
                 "text" => Symbol::Font,
                 "image" => Symbol::Pictures,
                 _ => Symbol::Document,
             })
             .into(),
         };
-        let title = if clip.secret {
+        let title = if e.secret.is_some() {
             "Скрыто: это пароль".into()
-        } else if clip.kind == "text" {
-            preview(&clip.data)
+        } else if e.kind == "text" {
+            e.preview.clone()
         } else {
-            clip.name.clone()
+            e.name.clone()
         };
-        let way = match e.from {
-            Some(ip) => format!("↓ {}", devices.get(&ip).map_or(ip.to_string(), |d| name(ip, d))),
+        let way = match &e.from {
+            Some(name) => format!("↓ {name}"),
             None if e.delivered == 0 => "↑ ещё не доставлено".into(),
             None => format!("↑ доставлено: {}", e.delivered),
         };
-        let sub = format!("{way} · {} · {}", clock(e.at, false), bytes(clip.data.len() as u64));
+        let sub = format!("{way} · {} · {}", clock(e.at, false), bytes(e.size));
         let small = |symbol, tip: &str, message| {
             Button::new()
                 .content(SymbolIcon::new().symbol(symbol))
@@ -596,16 +623,17 @@ impl MainWindow {
                 .on_click(context.message(message))
         };
         let mut buttons: Vec<View> = Vec::new();
-        if e.path.is_some() {
+        if e.path.as_ref().is_some_and(|p| p.exists()) {
             buttons.push(small(Symbol::Folder, "Показать в папке", Message::ShowFile(e.id)).tooltip("Показать в папке"));
         }
         // Copying a file we sent would only make a second copy of it.
-        if clip.kind != "file" || e.from.is_some() {
+        if e.kind != "file" || e.from.is_some() {
             buttons.push(small(Symbol::Copy, "Копировать", Message::Copy(e.id)).tooltip("Копировать"));
         }
         if !paused {
             buttons.push(small(Symbol::Send, "Отправить на устройства", Message::Resend(e.id)).tooltip("Отправить на устройства"));
         }
+        buttons.push(small(Symbol::Delete, "Удалить из истории", Message::Forget(e.id)).tooltip("Удалить из истории"));
         let buttons = StackPanel::new().orientation(Orientation::Horizontal).children(buttons);
         card(row(picture, &title, &sub, buttons)).into()
     }
@@ -819,6 +847,11 @@ impl MainWindow {
                 "Все файлы из папки «Загрузки\\ClipSync» будут удалены без возможности восстановления.",
                 "Удалить",
             ),
+            Some(Question::ClearHistory) => (
+                "Очистить историю?",
+                "Все записи будут удалены с этого компьютера без возможности восстановления.",
+                "Очистить",
+            ),
             _ => (
                 "Создать новый токен?",
                 "Все подключённые устройства отключатся, пока вы не введёте на них новый токен.",
@@ -944,12 +977,6 @@ fn name(ip: IpAddr, d: &Device) -> String {
         (true, true) => format!("Компьютер {ip}"),
         (true, false) => format!("Телефон {ip}"),
     }
-}
-
-fn preview(text: &[u8]) -> String {
-    let text = String::from_utf8_lossy(&text[..text.len().min(600)]);
-    let words: Vec<_> = text.split_whitespace().collect();
-    words.join(" ").chars().take(120).collect()
 }
 
 fn bytes(n: u64) -> String {

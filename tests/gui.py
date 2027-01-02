@@ -19,7 +19,7 @@ SHOTS.mkdir(parents=True, exist_ok=True)
 TOKEN = "gui-token-0123456789"
 tmp = Path(tempfile.mkdtemp(prefix="clipsync-gui-"))
 (tmp / "home").mkdir()
-env = {**os.environ, "APPDATA": str(tmp), "USERPROFILE": str(tmp / "home")}
+env = {**os.environ, "APPDATA": str(tmp), "USERPROFILE": str(tmp / "home"), "LOCALAPPDATA": str(tmp / "local")}
 env.pop("HOME", None)
 env.pop("CLIPSYNC_TOKEN", None)
 CONFIG = tmp / "clipsync/config"
@@ -294,6 +294,27 @@ def main():
         wait("the menu acts", lambda: ("На паузе" in texts()) == bool(light))
     tray_menu("Выход").click_input()
     assert pc.wait(10) == 0
+
+    step("the history survives a restart")
+    pc = start()
+    window().wait("visible", timeout=30)
+    go("history")
+    wait("old clips are listed", lambda: "without a window" in texts() and "shot.png" in texts())
+    shot("12-history-after-restart")
+    window().child_window(title="Копировать", control_type="Button", found_index=0).invoke()
+    wait("an old clip is read from disk", lambda: clipboard() == "without a window")
+    files = tmp / "local/clipsync/history"
+    before = len(list(files.iterdir()))
+    window().child_window(title="Удалить из истории", control_type="Button", found_index=0).invoke()
+    wait("one clip is deleted", lambda: len(list(files.iterdir())) == before - 2)
+    click("clear-history")
+    window().child_window(title="Очистить", control_type="Button", found_index=0).wait("exists", timeout=5)
+    wait("the dialog opens", lambda: "Очистить историю?" in texts())
+    shot("13-clear-history")
+    for b in window().descendants(control_type="Button", title="Очистить"):
+        if b.element_info.automation_id != "clear-history":
+            b.invoke()
+    wait("all clips are deleted", lambda: not any(files.iterdir()))
     crash = tmp / "clipsync/crash.txt"
     assert not crash.exists(), crash.read_text()
     print("OK")
