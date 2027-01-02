@@ -125,7 +125,8 @@ def beacon_relay():
 def show_to_camera(text):
     """Holds a QR code in front of the phone's camera; ffmpeg reads the file again for every frame."""
     picture = Image.new("RGB", (640, 480), (70, 110, 90))
-    picture.paste(qrcode.make(text).convert("RGB").resize((300, 300)), (170, 90))
+    # The emulator turns the picture by cutting off its right side.
+    picture.paste(qrcode.make(text).convert("RGB").resize((260, 260)), (50, 110))
     picture.save(tmp / "next.png")
     os.replace(tmp / "next.png", tmp / "camera.png")
 
@@ -142,9 +143,7 @@ def main():
           stdout=open(tmp / "emulator.log", "wb"), stderr=subprocess.STDOUT)
     adb("wait-for-device", timeout=180)
     wait("the phone starts", lambda: shell("getprop sys.boot_completed") == "1", 240)
-    adb("root")
-    time.sleep(2)
-    adb("wait-for-device")
+    wait("adb is root", lambda: adb("root") and adb("wait-for-device") is not None and shell("id -u") == "0")
     for name in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
         shell(f"settings put global {name} 0")
     shell("svc power stayon true; wm dismiss-keyguard; cmd uimode night no")

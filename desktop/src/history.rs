@@ -11,6 +11,9 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, UNIX_EPOCH};
 use std::{fs, io, thread};
 
+/// Names the newest clip of a history being cleared, so that a restart finishes the job.
+const CLEARED: &str = "cleared";
+
 enum Job {
     Write(Box<Entry>, Option<Arc<Clip>>),
     Delete(Vec<u64>),
@@ -69,7 +72,9 @@ impl Store {
     pub fn flush(&self) {
         let (done, wait) = channel();
         self.send(Job::Flush(done));
-        let _ = wait.recv_timeout(Duration::from_secs(5));
+        if wait.recv_timeout(Duration::from_secs(30)).is_err() {
+            say!("The history was not saved in time");
+        }
     }
 
     pub fn read(&self, e: &Entry) -> io::Result<Clip> {
@@ -96,7 +101,7 @@ fn work(dir: &Path, todo: &Receiver<Job>, cleared: impl Fn(u64)) {
             Job::Delete(ids) => ids.into_iter().for_each(|id| delete(dir, id)),
             Job::Clear(up_to) => {
                 cleared(up_to);
-                files(dir).into_iter().map(|(id, _)| id).filter(|id| *id <= up_to).for_each(|id| delete(dir, id));
+                clear(dir, up_to);
             }
             Job::Flush(done) => {
                 let _ = done.send(());
@@ -114,13 +119,33 @@ fn write(dir: &Path, e: &Entry, clip: Option<&Clip>) -> io::Result<()> {
     }
     // The meta file comes last and in one step: a clip without one is incomplete.
     let tmp = dir.join("meta.tmp");
-    fs::write(&tmp, render(e))?;
-    fs::rename(tmp, meta)
+    retry(|| fs::write(&tmp, render(e)))?;
+    retry(|| fs::rename(&tmp, &meta))
+}
+
+/// On Windows an antivirus or a backup may hold a file for a moment.
+fn retry(mut step: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    for _ in 0..10 {
+        match step() {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => thread::sleep(Duration::from_millis(50)),
+            done => return done,
+        }
+    }
+    step()
+}
+
+fn clear(dir: &Path, up_to: u64) {
+    let note = dir.join(CLEARED);
+    if let Err(e) = retry(|| fs::write(&note, up_to.to_string())) {
+        say!("Cannot note that the history was cleared: {e}");
+    }
+    files(dir).into_iter().map(|(id, _)| id).filter(|id| *id <= up_to).for_each(|id| delete(dir, id));
+    let _ = retry(|| fs::remove_file(&note));
 }
 
 fn delete(dir: &Path, id: u64) {
     for ext in ["meta", "clip"] {
-        match fs::remove_file(dir.join(format!("{id}.{ext}"))) {
+        match retry(|| fs::remove_file(dir.join(format!("{id}.{ext}")))) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => say!("Cannot delete from the history: {e}"),
             _ => {}
         }
@@ -140,13 +165,16 @@ fn files(dir: &Path) -> Vec<(u64, bool)> {
 }
 
 fn load_all(dir: &Path) -> Vec<Entry> {
+    if let Some(up_to) = fs::read_to_string(dir.join(CLEARED)).ok().and_then(|s| s.parse().ok()) {
+        clear(dir, up_to);
+    }
     let files = files(dir);
-    let mut entries: Vec<_> = files
+    // A meta file that cannot be read now may be readable next time, so its clip stays.
+    let whole: HashSet<_> = files.iter().filter(|(_, is_meta)| *is_meta).map(|(id, _)| *id).collect();
+    let mut entries: Vec<_> = whole
         .iter()
-        .filter(|(_, is_meta)| *is_meta)
-        .filter_map(|(id, _)| parse(*id, &fs::read_to_string(dir.join(format!("{id}.meta"))).ok()?))
+        .filter_map(|id| parse(*id, &fs::read_to_string(dir.join(format!("{id}.meta"))).ok()?))
         .collect();
-    let whole: HashSet<_> = entries.iter().map(|e| e.id).collect();
     for (id, _) in files.iter().filter(|(id, is_meta)| !is_meta && !whole.contains(id)) {
         delete(dir, *id);
     }

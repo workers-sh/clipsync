@@ -30,13 +30,21 @@ install_app() {
   app_uid >/dev/null && return 0
   as_shell "cat > $STATE_DIR/app.apk && chmod 0644 $STATE_DIR/app.apk" < "$MODDIR/ClipSync.apk"
   # Some systems read only a file, others only a stream; a foreign signature needs a clean install.
-  put_app || { pm uninstall --user 0 $APP </dev/null; put_app; }
+  OUT="$(put_app)"
+  echo "$OUT"
+  case "$OUT" in
+    *UPDATE_INCOMPATIBLE* | *VERSION_DOWNGRADE*)
+      # The tile goes away together with the old app.
+      pm uninstall --user 0 $APP </dev/null && rm -f "$MODDIR/tile_added"
+      put_app
+      ;;
+  esac
   as_shell "rm -f $STATE_DIR/app.apk"
 }
 
 put_app() {
-  pm install -r --user 0 "$STATE_DIR/app.apk" </dev/null && return 0
-  cat "$MODDIR/ClipSync.apk" | pm install -r --user 0 -S "$(stat -c %s "$MODDIR/ClipSync.apk")"
+  pm install -r --user 0 "$STATE_DIR/app.apk" </dev/null 2>&1 && return 0
+  cat "$MODDIR/ClipSync.apk" | pm install -r --user 0 -S "$(stat -c %s "$MODDIR/ClipSync.apk")" 2>&1
 }
 
 # Puts the tile into the quick panel once, so that a tile the user removed stays removed.
@@ -74,6 +82,9 @@ install_dex() {
 
 start_daemon() {
   rm -f "$STOP_FLAG"
+  # The boot script, its watchdog and the user may all start it at once.
+  exec 9>"$MODDIR/lock"
+  flock 9 2>/dev/null
   if is_running; then
     return 0
   fi
@@ -91,8 +102,12 @@ start_daemon() {
     APP_UID="$(app_uid)" && UID_ARG="--app-uid $APP_UID"
     [ -z "$UID_ARG" ] || add_tile 2>&1 | cat >>"$MODDIR/app.log"
   fi
-  as_shell "CLASSPATH=$STATE_DIR/clipsync.dex nohup app_process /system/bin ClipSyncAndroid --state-dir $STATE_DIR $UID_ARG >>$LOG_FILE 2>&1 </dev/null &"
+  if [ -f "$STOP_FLAG" ]; then
+    return 1 # stopped while the app was being installed
+  fi
+  as_shell "CLASSPATH=$STATE_DIR/clipsync.dex nohup app_process /system/bin ClipSyncAndroid --state-dir $STATE_DIR $UID_ARG >>$LOG_FILE 2>&1 </dev/null &" 9>&-
   sleep 0.6
+  exec 9>&-
 }
 
 ctl_req() {

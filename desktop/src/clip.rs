@@ -31,6 +31,8 @@ pub struct ClipLoop {
     next_poll: Instant,
     /// Identifies what is in the clipboard now, so it is neither re-encoded nor echoed.
     signature: String,
+    /// The last password we put there ourselves; the system does not mark it as one.
+    secret: String,
 }
 
 /// What was found in the clipboard, before the costly part of preparing it.
@@ -53,6 +55,7 @@ impl ClipLoop {
             attempts: 0,
             next_poll: Instant::now(),
             signature: String::new(),
+            secret: String::new(),
         };
         // What was copied before the start is not news.
         if let Some((_, signature)) = me.find() {
@@ -74,7 +77,12 @@ impl ClipLoop {
         let inbound = std::iter::from_fn(|| self.app.state.take_inbound()).collect::<Vec<_>>();
         for clip in picked.into_iter().chain(inbound) {
             match self.apply(&clip) {
-                Ok(signature) => self.signature = signature,
+                Ok(signature) => {
+                    if clip.secret {
+                        self.secret.clone_from(&signature);
+                    }
+                    self.signature = signature;
+                }
                 Err(e) => say!("Cannot apply {} '{}': {e}", clip.kind, clip.name),
             }
             if cfg!(any(target_os = "macos", target_os = "windows")) {
@@ -113,13 +121,14 @@ impl ClipLoop {
         if signature == self.signature && !recopied {
             return;
         }
+        let secret = signature == self.secret || self.watcher.is_sensitive();
         self.signature = signature;
-        if self.app.state.is_paused() {
+        if self.app.state.is_paused() || secret && self.app.skip_sensitive.load(Ordering::Relaxed) {
             return;
         }
         match prepare(found) {
             Ok(mut clip) => {
-                clip.secret = self.watcher.is_sensitive();
+                clip.secret = secret;
                 self.app.state.publish(Arc::new(clip));
             }
             Err(why) => say!("Not sent: {why}"),

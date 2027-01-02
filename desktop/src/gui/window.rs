@@ -88,6 +88,8 @@ pub enum Message {
     Dropped(Vec<PathBuf>),
     Sent(Result<String, String>),
     Copy(u64),
+    /// A clip read from the history, and whether to send it or to put it into the clipboard.
+    Loaded(Option<Arc<Clip>>, bool),
     Resend(u64),
     ShowFile(u64),
     Thumbnail(u64, Option<Vec<u8>>),
@@ -263,17 +265,14 @@ impl Component for MainWindow {
                 say!("Not sent: {why}");
                 self.fail("Не отправлено: это папка, пустой файл или файл больше 25 МБ.");
             }
-            Message::Copy(id) => match journal.clip(id) {
-                Some(clip) => {
-                    self.app.picked.lock().unwrap().push(clip);
-                    self.notice = Some((InfoBarSeverity::Success, "Скопировано в буфер обмена.".into()));
-                }
-                None => self.fail(UNREADABLE),
-            },
-            Message::Resend(id) => match journal.clip(id) {
-                Some(clip) => self.app.state.publish(clip),
-                None => self.fail(UNREADABLE),
-            },
+            Message::Copy(id) => self.load(id, false, context),
+            Message::Resend(id) => self.load(id, true, context),
+            Message::Loaded(None, _) => self.fail(UNREADABLE),
+            Message::Loaded(Some(clip), true) => self.app.state.publish(clip),
+            Message::Loaded(Some(clip), false) => {
+                self.app.picked.lock().unwrap().push(clip);
+                self.notice = Some((InfoBarSeverity::Success, "Скопировано в буфер обмена.".into()));
+            }
             Message::ShowFile(id) => {
                 if let Some(path) = journal.entry(id).and_then(|e| e.path) {
                     win::show_in_folder(&path);
@@ -413,6 +412,11 @@ impl MainWindow {
                 });
             }
         }
+    }
+
+    fn load(&self, id: u64, send: bool, context: &ComponentContext<Self>) {
+        let app = Arc::clone(&self.app);
+        context.spawn_background(move |_| Message::Loaded(app.state.journal.clip(id), send));
     }
 
     fn fail(&mut self, text: &str) {

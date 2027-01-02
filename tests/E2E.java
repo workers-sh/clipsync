@@ -13,7 +13,7 @@ public class E2E {
     static final ClipPeer.Host HOST = new ClipPeer.Host() {
         public boolean isPaused() { return paused; }
         public boolean isAwake() { return true; }
-        public void onClip(ClipPeer p, ClipPeer.Item i) {
+        public void onClip(ClipPeer p, ClipPeer.Item i, boolean fresh) {
             events.add("clip " + i.type + " " + (i.type.equals("text")
                     ? new String(i.data, java.nio.charset.StandardCharsets.UTF_8)
                     : i.name + " " + ClipProto.sha256Hex(i.data)));

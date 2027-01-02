@@ -16,6 +16,8 @@ import java.util.Iterator;
  * Plain Java without Android classes, so it can be tested against the real desktop daemon.
  */
 final class ClipPeer {
+    /** As in desktop/src/peer.rs. */
+    private static final long MAX_AGE_MS = 5 * 60_000;
     private static final int MAX_QUEUED = 8;
     private static final int MAX_QUEUED_BYTES = 2 * ClipProto.MAX_BYTES;
 
@@ -25,7 +27,8 @@ final class ClipPeer {
         /** False while the phone sleeps and need not listen for clips. */
         boolean isAwake();
 
-        void onClip(ClipPeer peer, Item item);
+        /** Fresh means copied minutes ago at most; after a sleep the latest clip may be hours old. */
+        void onClip(ClipPeer peer, Item item, boolean fresh);
 
         void onSent(ClipPeer peer, Item item);
 
@@ -260,7 +263,7 @@ final class ClipPeer {
                     lastSeq = r.getLong("seq");
                 }
                 host.onClip(this, new Item(r.get("type", "text"), r.get("mime", "text/plain"),
-                        r.get("name", "clip.bin"), r.data, "", r.header.containsKey("secret")));
+                        r.get("name", "clip.bin"), r.data, "", r.header.containsKey("secret")), isFresh(r));
             } catch (IOException e) {
                 failed("Pull", e);
                 pause(backoff);
@@ -269,6 +272,15 @@ final class ClipPeer {
                 host.log("Pull error: " + e);
                 sleep(2000);
             }
+        }
+    }
+
+    /** 2.0 does not tell the age. */
+    private static boolean isFresh(ClipProto.Frame r) {
+        try {
+            return r.getLong("age") <= MAX_AGE_MS;
+        } catch (IOException e) {
+            return false;
         }
     }
 

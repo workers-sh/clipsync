@@ -14,6 +14,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const MAX_LINES: usize = 500;
 /// The history has no age limit; these only keep it from filling the disk.
 const MAX_ENTRIES: usize = 10_000;
+/// Passwords are kept in memory, so only a few.
+const MAX_SECRETS: usize = 20;
 const MAX_ENTRY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 // MARK: - Log
@@ -204,6 +206,13 @@ impl Journal {
                 store.add(&entry, Arc::clone(clip));
             }
             st.entries.push_front(entry);
+            if clip.secret {
+                let mut n = 0;
+                st.entries.retain(|e| {
+                    n += usize::from(e.secret.is_some());
+                    e.secret.is_none() || n <= MAX_SECRETS
+                });
+            }
             let mut bytes: u64 = st.entries.iter().map(|e| e.size).sum();
             let mut old = Vec::new();
             while st.entries.len() > MAX_ENTRIES || bytes > MAX_ENTRY_BYTES {
@@ -392,6 +401,11 @@ mod tests {
         j.flush();
         assert_eq!(previews(&reopen(&dir)), ["after"]);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+
+        // The program was killed while clearing.
+        std::fs::write(dir.join("cleared"), u64::MAX.to_string()).unwrap();
+        assert!(previews(&reopen(&dir)).is_empty());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -104,7 +104,6 @@ public class ClipSyncAndroid {
         }
         loadHistory();
         ctlKey = ClipProto.hex(ClipProto.random(16));
-        writeFile("ctl.key", ctlKey);
         loadSettings();
 
         log("ClipSync Android starting (UDP :" + DISC_PORT + ", CTL :" + CTL_PORT + ")");
@@ -335,6 +334,7 @@ public class ClipSyncAndroid {
             try (ServerSocket ss = new ServerSocket()) {
                 ss.setReuseAddress(true);
                 ss.bind(new InetSocketAddress("127.0.0.1", CTL_PORT));
+                writeFile("ctl.key", ctlKey);
                 log("Local control API listening on 127.0.0.1:" + CTL_PORT);
                 while (true) {
                     Socket s = ss.accept();
@@ -808,14 +808,16 @@ public class ClipSyncAndroid {
         }
 
         @Override
-        public void onClip(ClipPeer peer, ClipPeer.Item item) {
+        public void onClip(ClipPeer peer, ClipPeer.Item item, boolean fresh) {
             if (item.data.length == 0) return;
             String name = new File(item.name).getName().replaceAll("[^a-zA-Z0-9._ -]", "_").trim();
             if (name.isEmpty() || name.equals(".") || name.equals("..")) name = "clip.bin";
             markRecent(recentFromPeer, ClipProto.sha256Hex(item.data));
             applyIncomingClip(item, name, peer.id);
+            if (!fresh) return;
             // Computers with the same token sync by themselves; the others meet only here.
-            ClipPeer.Item copy = new ClipPeer.Item(item.type, item.mime, name, item.data, name, item.secret);
+            String preview = item.type.equals("text") ? new String(item.data, StandardCharsets.UTF_8) : name;
+            ClipPeer.Item copy = new ClipPeer.Item(item.type, item.mime, name, item.data, preview, item.secret);
             for (ClipPeer p : peers.values()) {
                 if (p.proto != peer.proto && !p.id.equals(peer.id)) p.offer(copy);
             }
@@ -1051,6 +1053,7 @@ public class ClipSyncAndroid {
                 if (contentUri != null) {
                     ClipDescription cdDesc = new ClipDescription("ClipSync", new String[]{mime});
                     ClipData cd = new ClipData(cdDesc, new ClipData.Item(contentUri));
+                    markRecent(recentFromPeer, ClipProto.sha256Hex(body)); // saving may have taken seconds
                     callClipboard(mSetPrimaryClip, cd);
                     log("Received " + ctype + " '" + safeName + "' (" + (body.length / 1024) + " KB) -> " + contentUri);
                 } else {
