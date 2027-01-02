@@ -3,369 +3,137 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>ClipSync Dashboard</title>
+<title>ClipSync</title>
 <style>
+  /* Material 3. Managers that know the phone's own colours put them over these. */
   :root {
-    --bg: #0b0d11;
-    --surface: #141820;
-    --surface-2: #1c222d;
-    --border: rgba(255,255,255,0.07);
-    --text: #eef2f7;
-    --muted: #8b95a7;
-    --accent: #6c8cff;
-    --green: #34d399;
-    --yellow: #fbbf24;
-    --red: #f87171;
-    --radius: 16px;
+    color-scheme: light dark;
+    --primary: light-dark(#465d91, #afc6ff); --onPrimary: light-dark(#fff, #152e60);
+    --secondaryContainer: light-dark(#dbe2f9, #3f4759); --onSecondaryContainer: light-dark(#3f4759, #dbe2f9);
+    --error: light-dark(#ba1a1a, #ffb4ab); --errorContainer: light-dark(#ffdad6, #93000a);
+    --onErrorContainer: light-dark(#93000a, #ffdad6);
+    --background: light-dark(#faf8ff, #121318); --onSurface: light-dark(#1a1b20, #e2e2e9);
+    --onSurfaceVariant: light-dark(#44464f, #c5c6d0); --outline: light-dark(#75777f, #8f9099);
+    --surfaceContainerHigh: light-dark(#e8e7ef, #282a2f); --surfaceContainerHighest: light-dark(#e2e2e9, #33353a);
+    --inverseSurface: light-dark(#2f3036, #e2e2e9); --inverseOnSurface: light-dark(#f0f0f7, #2f3036);
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  html, body {
-    margin: 0; padding: 0;
-    background: var(--bg);
-    color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
-    font-size: 14px;
-    line-height: 1.45;
+  body {
+    margin: 0; background: var(--background); color: var(--onSurface);
+    font: 400 14px/20px Roboto, system-ui, sans-serif;
   }
   .wrap {
-    max-width: 560px;
-    margin: 0 auto;
-    padding: max(20px, env(safe-area-inset-top)) 16px max(28px, env(safe-area-inset-bottom));
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
+    max-width: 560px; margin: 0 auto; display: grid; gap: 16px;
+    padding: max(24px, env(safe-area-inset-top), var(--window-inset-top, 0px)) 16px max(32px, env(safe-area-inset-bottom), var(--window-inset-bottom, 0px));
   }
-  .header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 4px 2px;
+  .head { display: flex; align-items: center; gap: 12px; padding: 0 8px; }
+  .head > div { flex: 1; min-width: 0; }
+  h1 { margin: 0; font-size: 24px; line-height: 32px; font-weight: 400; }
+  h2 { margin: 0 8px 8px; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--primary); }
+  .sub { color: var(--onSurfaceVariant); overflow-wrap: anywhere; }
+  .group { display: grid; gap: 2px; border-radius: 24px; overflow: hidden; }
+  .item {
+    display: flex; align-items: center; gap: 16px; min-height: 64px; padding: 10px 16px;
+    background: var(--surfaceContainerHigh);
   }
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-  }
-  .logo {
-    width: 36px; height: 36px;
-    border-radius: 11px;
-    background: linear-gradient(135deg, #4f6ef7, #7c5cff);
-    display: grid; place-items: center;
-    box-shadow: 0 6px 18px rgba(92,116,255,0.28);
-  }
-  .brand h1 { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: -0.02em; }
-  .brand span { font-size: 11px; color: var(--muted); display: block; margin-top: -1px; }
-  .ver {
-    font-size: 11px; color: var(--muted);
-    background: var(--surface); border: 1px solid var(--border);
-    padding: 4px 9px; border-radius: 999px;
-  }
-
-  .card {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 16px;
-  }
-
-  /* Status Hero */
-  .hero {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-  }
-  .status-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
-  .dot {
-    width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0;
-    background: var(--red);
-    box-shadow: 0 0 0 0 rgba(248,113,113,0.45);
-  }
-  .dot.ok {
-    background: var(--green);
-    animation: pulse-green 2.2s infinite;
-  }
-  .dot.warn {
-    background: var(--yellow);
-    animation: pulse-yellow 2.2s infinite;
-  }
-  @keyframes pulse-green {
-    0% { box-shadow: 0 0 0 0 rgba(52,211,153,0.55); }
-    70% { box-shadow: 0 0 0 9px rgba(52,211,153,0); }
-    100% { box-shadow: 0 0 0 0 rgba(52,211,153,0); }
-  }
-  @keyframes pulse-yellow {
-    0% { box-shadow: 0 0 0 0 rgba(251,191,36,0.55); }
-    70% { box-shadow: 0 0 0 9px rgba(251,191,36,0); }
-    100% { box-shadow: 0 0 0 0 rgba(251,191,36,0); }
-  }
-  .status-title { font-size: 16px; font-weight: 600; }
-  .status-sub {
-    font-size: 12px; color: var(--muted);
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
-  .pill {
-    font-size: 11px; font-weight: 600;
-    padding: 5px 10px; border-radius: 999px;
-    background: var(--surface-2); color: var(--muted);
-    white-space: nowrap;
-  }
-  .pill.ok { background: rgba(52,211,153,0.14); color: var(--green); }
-  .pill.warn { background: rgba(251,191,36,0.14); color: var(--yellow); }
-  .pill.err { background: rgba(248,113,113,0.14); color: var(--red); }
-
-  /* Actions */
-  .actions {
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 8px;
-    margin-top: 14px;
-  }
+  .item > div { flex: 1; min-width: 0; }
+  .item .title { font-size: 16px; line-height: 24px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lead { width: 24px; text-align: center; font-size: 18px; color: var(--onSurfaceVariant); }
+  .lead.on { color: var(--primary); }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; }
   button {
-    appearance: none; border: 1px solid var(--border);
-    background: var(--surface-2); color: var(--text);
-    border-radius: 12px; padding: 10px 12px;
-    font-size: 13px; font-weight: 600;
-    display: flex; align-items: center; justify-content: center; gap: 7px;
-    cursor: pointer; transition: transform 0.08s ease, background 0.15s ease;
+    appearance: none; border: 0; border-radius: 20px; min-height: 40px; padding: 10px 24px;
+    font: 500 14px/20px Roboto, system-ui, sans-serif; position: relative; overflow: hidden;
+    background: var(--secondaryContainer); color: var(--onSecondaryContainer);
   }
-  button:active { transform: scale(0.97); }
-  button.primary { background: rgba(108,140,255,0.18); border-color: rgba(108,140,255,0.35); color: #a5b8ff; }
-  button.danger { background: rgba(248,113,113,0.14); border-color: rgba(248,113,113,0.3); color: #fca5a5; }
-  button.success { background: rgba(52,211,153,0.15); border-color: rgba(52,211,153,0.32); color: #6ee7b7; }
-  button:disabled { opacity: 0.5; pointer-events: none; }
-
-  /* Stats grid */
-  .stats {
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 10px;
+  button::after { content: ""; position: absolute; inset: 0; background: currentColor; opacity: 0; transition: opacity .15s; }
+  button:active::after { opacity: .1; }
+  button.filled { background: var(--primary); color: var(--onPrimary); }
+  button.error { background: var(--errorContainer); color: var(--onErrorContainer); }
+  button.text { background: none; color: var(--primary); padding: 10px 12px; }
+  button.wide { flex: 1; }
+  button:disabled { opacity: .38; pointer-events: none; }
+  .switch { appearance: none; margin: 0; flex: none; width: 52px; height: 32px; border-radius: 16px;
+    border: 2px solid var(--outline); background: var(--surfaceContainerHighest); position: relative; transition: .2s; }
+  .switch::before { content: ""; position: absolute; top: 6px; left: 6px; width: 16px; height: 16px; border-radius: 50%;
+    background: var(--outline); transition: .2s; }
+  .switch:checked { background: var(--primary); border-color: var(--primary); }
+  .switch:checked::before { background: var(--onPrimary); top: 2px; left: 22px; width: 24px; height: 24px; }
+  .switch:disabled { opacity: .38; }
+  input.field {
+    flex: 1; min-width: 0; height: 56px; padding: 0 16px; border-radius: 16px; border: 1px solid var(--outline);
+    background: none; color: var(--onSurface); font: 16px Roboto, system-ui, sans-serif; outline-color: var(--primary);
   }
-  .stat {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 14px;
-    padding: 12px 14px;
+  pre {
+    margin: 0; padding: 16px; max-height: 240px; overflow: auto; white-space: pre-wrap; word-break: break-word;
+    background: var(--surfaceContainerHigh); color: var(--onSurfaceVariant); font: 11px/16px monospace; border-radius: 24px;
   }
-  .stat-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
-  .stat-val { font-size: 18px; font-weight: 700; margin-top: 3px; }
-  .stat-sub { font-size: 11px; color: var(--muted); margin-top: 1px; }
-
-  /* Section header */
-  .sec-head {
-    display: flex; align-items: center; justify-content: space-between;
-    margin-bottom: 10px;
-  }
-  .sec-title { font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
-  .mini-btn {
-    padding: 5px 10px; font-size: 11px; border-radius: 8px;
-    background: var(--surface-2); color: var(--muted);
-  }
-
-  /* History */
-  .hist-list { display: flex; flex-direction: column; gap: 8px; }
-  .hist-item {
-    display: flex; align-items: center; gap: 10px;
-    background: var(--surface-2);
-    border-radius: 11px; padding: 9px 11px;
-  }
-  .badge {
-    font-size: 10px; font-weight: 700; padding: 3px 6px;
-    border-radius: 6px; letter-spacing: 0.03em; flex-shrink: 0;
-  }
-  .badge.rx { background: rgba(52,211,153,0.16); color: var(--green); }
-  .badge.tx { background: rgba(108,140,255,0.18); color: #9eb4ff; }
-  .badge.type { background: rgba(255,255,255,0.07); color: var(--text); }
-  .hist-body { min-width: 0; flex: 1; }
-  .hist-prev {
-    font-size: 13px; color: var(--text);
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
-  .hist-meta { font-size: 11px; color: var(--muted); margin-top: 1px; }
-  .empty { text-align: center; color: var(--muted); font-size: 12px; padding: 14px 0; }
-
-  /* Token */
-  .row { display: flex; gap: 8px; }
-  input[type="text"], input[type="password"] {
-    flex: 1; min-width: 0;
-    background: var(--surface-2); color: var(--text);
-    border: 1px solid var(--border); border-radius: 10px;
-    padding: 9px 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 12px; outline: none;
-  }
-  input:focus { border-color: rgba(108,140,255,0.55); }
-
-  /* Logs */
-  pre.logbox {
-    margin: 0;
-    background: #090b0f;
-    border: 1px solid var(--border);
-    border-radius: 11px;
-    padding: 10px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 11px;
-    line-height: 1.4;
-    color: #9aa6b8;
-    max-height: 220px;
-    overflow: auto;
-    white-space: pre-wrap;
-    word-break: break-word;
-  }
-
   .toast {
-    position: fixed; left: 50%; bottom: max(20px, env(safe-area-inset-bottom));
-    transform: translateX(-50%) translateY(20px);
-    background: #232a38; color: var(--text);
-    border: 1px solid rgba(255,255,255,0.12);
-    padding: 9px 16px; border-radius: 999px;
-    font-size: 12px; font-weight: 600;
-    opacity: 0; pointer-events: none;
-    transition: opacity 0.18s ease, transform 0.18s ease;
-    box-shadow: 0 8px 24px rgba(0,0,0,0.45);
-    z-index: 99;
+    position: fixed; left: 16px; right: 16px; bottom: max(24px, env(safe-area-inset-bottom)); max-width: 528px; margin: 0 auto;
+    padding: 14px 16px; border-radius: 4px; background: var(--inverseSurface); color: var(--inverseOnSurface);
+    opacity: 0; pointer-events: none; transition: opacity .2s;
   }
-  /* QR scanner */
-  .scan {
-    position: fixed; inset: 0; z-index: 50;
-    background: #000; display: none; flex-direction: column;
-    align-items: center; justify-content: center;
-  }
-  .scan.show { display: flex; }
-  .scan video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-  .scan-frame {
-    position: relative; width: min(68vw, 300px); aspect-ratio: 1;
-    border: 3px solid #fff; border-radius: 22px;
-    box-shadow: 0 0 0 100vmax rgba(0,0,0,0.5);
-  }
-  .scan-text, .scan-bar { position: absolute; left: 20px; right: 20px; text-align: center; }
-  .scan-text { top: max(48px, env(safe-area-inset-top)); font-size: 15px; font-weight: 600; }
-  .scan-bar { bottom: max(36px, env(safe-area-inset-bottom)); display: grid; gap: 8px; }
-
-  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .toast.show { opacity: 1; }
 </style>
+<link rel="stylesheet" href="https://mui.kernelsu.org/internal/colors.css">
+<link rel="stylesheet" href="https://mui.kernelsu.org/internal/insets.css">
 </head>
 <body>
 <div class="wrap">
-  <div class="header">
-    <div class="brand">
-      <div class="logo">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-        </svg>
-      </div>
-      <div>
-        <h1>ClipSync</h1>
-        <span>LAN Clipboard Bridge</span>
-      </div>
+  <div class="head">
+    <div>
+      <h1>ClipSync</h1>
+      <div id="state" class="sub">Загрузка…</div>
     </div>
-    <div id="ver" class="ver">KSU</div>
+    <input id="swOn" class="switch" type="checkbox" aria-label="Синхронизация" disabled>
+  </div>
+  <div class="row">
+    <button class="filled wide" onclick="openApp('open')">Открыть ClipSync</button>
+    <button class="wide" onclick="openApp('scan')">Сканировать QR</button>
   </div>
 
-  <!-- Connection Status -->
-  <div class="card">
-    <div class="hero">
-      <div class="status-left">
-        <div id="dot" class="dot"></div>
-        <div style="min-width:0">
-          <div id="stTitle" class="status-title">Загрузка...</div>
-          <div id="stSub" class="status-sub">Опрос демона...</div>
-        </div>
-      </div>
-      <div id="stPill" class="pill">...</div>
-    </div>
-    <div class="actions">
-      <button id="btnPower" class="primary" onclick="togglePower()">Запустить</button>
-      <button id="btnPause" onclick="togglePause()">Пауза</button>
-      <button id="btnShots" class="primary" onclick="toggleAutoShots()">Скрины: ВКЛ</button>
-      <button id="btnSecret" onclick="toggleSensitive()">Пароли: слать</button>
-      <button onclick="doAction('rediscover', 'Поиск ПК запущен')">Найти ПК</button>
-      <button onclick="doAction('cleanup', 'Кэш ClipSync очищен')">Очистить кэш</button>
-      <button onclick="doAction('restart', 'Демон перезапущен')">Рестарт</button>
+  <div>
+    <h2>Компьютеры</h2>
+    <div id="peerList" class="group"></div>
+  </div>
+  <div class="row">
+    <input id="token" class="field" placeholder="Токен с компьютера" autocapitalize="off" autocomplete="off" spellcheck="false">
+    <button style="height:56px" onclick="pair()">Добавить</button>
+  </div>
+
+  <div>
+    <h2>Настройки</h2>
+    <div class="group">
+      <label class="item"><div><div class="title">Отправлять скриншоты</div><div class="sub">Сразу, как сделаны</div></div>
+        <input id="swShots" class="switch" type="checkbox" disabled></label>
+      <label class="item"><div><div class="title">Не отправлять пароли</div><div class="sub">Те, что пометил менеджер паролей</div></div>
+        <input id="swSecret" class="switch" type="checkbox" disabled></label>
     </div>
   </div>
 
-  <!-- Computers -->
-  <div class="card">
-    <div class="sec-head">
-      <div class="sec-title">Компьютеры</div>
-      <span id="peerCnt" style="font-size:11px;color:var(--muted)">0</span>
-    </div>
-    <div id="peerList" class="hist-list"></div>
+  <div>
+    <h2>Последнее</h2>
+    <div id="histList" class="group"></div>
   </div>
 
-  <!-- Metrics -->
-  <div class="stats">
-    <div class="stat">
-      <div class="stat-label">Получено с ПК</div>
-      <div id="rxVal" class="stat-val">0</div>
-      <div id="rxSub" class="stat-sub">0 KB</div>
-    </div>
-    <div class="stat">
-      <div class="stat-label">Отправлено на ПК</div>
-      <div id="txVal" class="stat-val">0</div>
-      <div id="txSub" class="stat-sub">0 KB</div>
-    </div>
-    <div class="stat">
-      <div class="stat-label">Аптайм</div>
-      <div id="upVal" class="stat-val">—</div>
-      <div id="pidSub" class="stat-sub">PID —</div>
-    </div>
-    <div class="stat">
-      <div class="stat-label">MediaStore I/O</div>
-      <div id="ioVal" class="stat-val">—</div>
-      <div class="stat-sub">Запись файлов</div>
-    </div>
-  </div>
-
-  <!-- History -->
-  <div class="card">
-    <div class="sec-head">
-      <div class="sec-title">Последние передачи</div>
-      <span id="histCnt" style="font-size:11px;color:var(--muted)">0</span>
-    </div>
-    <div id="histList" class="hist-list">
-      <div class="empty">Пока пусто — скопируй текст или скриншот</div>
-    </div>
-  </div>
-
-  <!-- Token -->
-  <div class="card">
-    <div class="sec-head">
-      <div class="sec-title">Токен синхронизации</div>
-      <button class="mini-btn" onclick="toggleTokVis()">Показать</button>
-    </div>
+  <div>
+    <h2>Обслуживание</h2>
     <div class="row">
-      <input id="tokInput" type="password" placeholder="token">
-      <button class="primary" style="flex:0 0 auto;padding:9px 14px" onclick="saveToken()">Сохранить</button>
+      <button id="btnPower" onclick="togglePower()">Запустить</button>
+      <button onclick="act('restart', 'Перезапущен')">Перезапустить</button>
+      <button onclick="act('rediscover', 'Ищу компьютеры заново')">Найти компьютеры</button>
+      <button onclick="act('cleanup', 'Полученные файлы удалены')">Удалить полученные файлы</button>
+      <button onclick="act('clear-history', 'Список очищен')">Очистить список</button>
     </div>
-    <button class="success" style="width:100%;margin-top:8px" onclick="startScan()">Сканировать QR с компьютера</button>
-    <div class="stat-sub" style="margin-top:8px;white-space:normal">QR показывает ClipSync на ПК: страница «Подключение» в Windows или команда <b>clipsync-desktop --pair</b>. Можно и вписать токен вручную, от 16 символов.</div>
+    <div id="about" class="sub" style="margin:12px 8px 0"></div>
   </div>
 
-  <!-- Logs -->
-  <div class="card">
-    <div class="sec-head">
-      <div class="sec-title">Лог демона</div>
-      <div style="display:flex;gap:6px">
-        <button class="mini-btn" onclick="refreshLogs()">Обновить</button>
-        <button class="mini-btn" onclick="clearLogs()">Очистить</button>
-      </div>
-    </div>
-    <pre id="logBox" class="logbox">Загрузка логов...</pre>
+  <div>
+    <h2>Журнал</h2>
+    <pre id="logBox">Загрузка…</pre>
+    <button class="text" onclick="clearLogs()">Очистить журнал</button>
   </div>
 </div>
-
-<div id="scan" class="scan">
-  <video id="scanVideo" playsinline muted></video>
-  <div class="scan-frame"></div>
-  <div id="scanText" class="scan-text"></div>
-  <div class="scan-bar">
-    <button id="scanRetry" class="primary" onclick="photoScan()">Открыть камеру</button>
-    <button onclick="stopScan()">Закрыть</button>
-  </div>
-</div>
-
 <div id="toast" class="toast"></div>
 
 <script>
@@ -395,10 +163,10 @@ function toast(msg) {
 }
 
 function fmtBytes(b) {
-  if (!b) return '0 B';
-  if (b < 1024) return b + ' B';
-  if (b < 1024 * 1024) return (b / 1024).toFixed(1) + ' KB';
-  return (b / (1024 * 1024)).toFixed(2) + ' MB';
+  if (!b) return '0 Б';
+  if (b < 1024) return b + ' Б';
+  if (b < 1024 * 1024) return (b / 1024).toFixed(1) + ' КБ';
+  return (b / (1024 * 1024)).toFixed(2) + ' МБ';
 }
 
 function fmtUptime(s) {
@@ -411,9 +179,9 @@ function fmtUptime(s) {
 }
 
 function fmtTime(ts) {
-  if (!ts) return '';
   const d = new Date(ts * 1000);
-  return d.toTimeString().slice(0, 8);
+  const time = d.toTimeString().slice(0, 5);
+  return d.toDateString() === new Date().toDateString() ? time : d.toLocaleDateString('ru') + ' ' + time;
 }
 
 function esc(s) {
@@ -422,113 +190,42 @@ function esc(s) {
   }[c]));
 }
 
+function item(lead, on, title, sub, control) {
+  return `<div class="item"><span class="lead${on ? ' on' : ''}">${lead}</span>
+    <div><div class="title">${esc(title)}</div><div class="sub">${esc(sub)}</div></div>${control || ''}</div>`;
+}
+
 function renderStatus(st) {
   curState = st;
-  const dot = document.getElementById('dot');
-  const title = document.getElementById('stTitle');
-  const sub = document.getElementById('stSub');
-  const pill = document.getElementById('stPill');
-  const btnPower = document.getElementById('btnPower');
-  const btnPause = document.getElementById('btnPause');
-  const btnShots = document.getElementById('btnShots');
-  const btnSecret = document.getElementById('btnSecret');
+  const el = id => document.getElementById(id);
+  const live = st.running && !st.starting;
   const peers = st.peers || [];
+  const online = peers.filter(p => p.reachable);
+  el('state').textContent = !st.running ? 'Остановлен' : st.starting ? 'Запускается…' : st.paused ? 'На паузе'
+    : online.length ? 'На связи: ' + online.map(p => p.id).join(', ')
+    : (st.pairings || []).length ? 'Ищу компьютер' : 'Нет компьютеров';
+  for (const id of ['swOn', 'swShots', 'swSecret']) el(id).disabled = !live;
+  el('swOn').checked = live && !st.paused;
+  el('swShots').checked = live && st.autoScreenshots !== false;
+  el('swSecret').checked = live && st.skipSensitive === true;
+  el('btnPower').textContent = st.running ? 'Остановить' : 'Запустить';
+  el('btnPower').className = st.running ? 'error' : 'filled';
 
-  dot.className = 'dot';
-  pill.className = 'pill';
+  const waiting = (st.pairings || []).filter(tag => !peers.some(p => p.pairing === tag));
+  const off = tag => `<button class="text" onclick="unpair('${esc(tag)}')">Отключить</button>`;
+  el('peerList').innerHTML = peers.map(p => item('●', p.reachable, p.id,
+      (p.wrongToken ? 'Токен изменился, отсканируйте QR заново' : p.reachable ? 'На связи' : 'Не отвечает') + ' · ' + p.ip,
+      off(p.pairing))).join('')
+    + waiting.map(tag => item('○', false, 'Ищу компьютер…', 'Он должен быть включён и в той же сети Wi-Fi', off(tag))).join('')
+    || item('○', false, 'Пока ни одного', st.strangerIp ? 'Рядом есть ClipSync: ' + st.strangerIp : 'Подключите по QR-коду');
 
-  if (!st.running) {
-    title.textContent = 'Остановлен';
-    sub.textContent = 'Демон не запущен';
-    pill.textContent = 'OFF';
-    pill.classList.add('err');
-    btnPower.textContent = 'Запустить';
-    btnPower.className = 'success';
-    btnPause.disabled = true;
-    btnPause.textContent = 'Пауза';
-    btnShots.disabled = true;
-    btnSecret.disabled = true;
-  } else {
-    btnPower.textContent = 'Остановить';
-    btnPower.className = 'danger';
-    btnPause.disabled = false;
-    btnShots.disabled = false;
-    btnSecret.disabled = false;
-    const shotsOn = st.autoScreenshots !== false;
-    btnShots.textContent = shotsOn ? 'Скрины: ВКЛ' : 'Скрины: ВЫКЛ';
-    btnShots.className = shotsOn ? 'primary' : '';
-
-    const secretOff = st.skipSensitive === true;
-    btnSecret.textContent = secretOff ? 'Пароли: не слать' : 'Пароли: слать';
-    btnSecret.className = secretOff ? 'primary' : '';
-    btnPause.textContent = st.paused ? 'Продолжить' : 'Пауза';
-    btnPause.className = st.paused ? 'primary' : '';
-
-    const online = peers.filter(p => p.reachable);
-    const show = (cls, head, text, label) => {
-      dot.classList.add(cls);
-      title.textContent = head;
-      sub.textContent = text;
-      pill.textContent = label;
-      pill.classList.add(cls);
-    };
-    if (st.starting) {
-      show('warn', 'Запускается...', 'Демон ещё не отвечает', 'START');
-    } else if (st.paused) {
-      show('warn', 'На паузе', 'Синхронизация приостановлена', 'PAUSED');
-    } else if (online.length) {
-      show('ok', online.length > 1 ? 'Подключено ПК: ' + online.length : 'Подключён к ПК',
-        online.map(p => p.id).join(', '), 'ONLINE');
-    } else if (st.strangerIp || peers.some(p => p.wrongToken)) {
-      show('err', 'Неверный токен', 'На ПК ' + (st.strangerIp || peers.find(p => p.wrongToken).ip) + ' другой токен', 'TOKEN');
-    } else if (peers.length) {
-      show('warn', 'ПК не отвечает', 'Последний IP: ' + peers[0].ip, 'RETRY');
-    } else {
-      show('warn', 'Поиск ПК в Wi-Fi...', 'Ожидание ответа на UDP :45890', 'SCAN');
-    }
-  }
-
-  document.getElementById('peerCnt').textContent = peers.length;
-  document.getElementById('peerList').innerHTML = peers.length ? peers.map(p => {
-    const state = p.wrongToken ? 'неверный токен' : (p.reachable ? 'на связи' : 'не отвечает');
-    const seen = p.lastSeenAgoSec >= 0 ? ' · контакт ' + Number(p.lastSeenAgoSec) + 'с назад' : '';
-    return `<div class="hist-item">
-        <span class="badge ${p.reachable ? 'rx' : 'type'}">ПК</span>
-        <div class="hist-body">
-          <div class="hist-prev">${esc(p.id)}</div>
-          <div class="hist-meta">${esc(p.ip)}:${Number(p.port)} · ${state}${seen}</div>
-        </div>
-      </div>`;
-  }).join('') : '<div class="empty">Пока ни одного</div>';
-
-  document.getElementById('rxVal').textContent = st.rxCount || 0;
-  document.getElementById('rxSub').textContent = fmtBytes(st.rxBytes || 0);
-  document.getElementById('txVal').textContent = st.txCount || 0;
-  document.getElementById('txSub').textContent = fmtBytes(st.txBytes || 0);
-  document.getElementById('upVal').textContent = st.running ? fmtUptime(st.uptimeSec) : '—';
-  document.getElementById('pidSub').textContent = st.pid ? ('PID ' + st.pid) : 'PID —';
-  document.getElementById('ioVal').textContent = st.running ? (st.binderFastIo ? 'Binder' : 'CLI') : '—';
   const hist = st.history || [];
-  document.getElementById('histCnt').textContent = hist.length;
-  const list = document.getElementById('histList');
-  if (!hist.length) {
-    list.innerHTML = '<div class="empty">Пока пусто — скопируй текст или скриншот</div>';
-  } else {
-    list.innerHTML = hist.map(item => {
-      const dirBadge = item.dir === 'rx'
-        ? '<span class="badge rx">↓ ПК</span>'
-        : '<span class="badge tx">↑ ТЕЛ</span>';
-      const typeLabel = item.type === 'image' ? 'IMG' : (item.type === 'file' ? 'FILE' : 'TXT');
-      return `<div class="hist-item">
-        ${dirBadge}
-        <span class="badge type">${typeLabel}</span>
-        <div class="hist-body">
-          <div class="hist-prev">${esc(item.preview || '(empty)')}</div>
-          <div class="hist-meta">${fmtBytes(item.size)} · ${fmtTime(item.ts)}</div>
-        </div>
-      </div>`;
-    }).join('');
-  }
+  el('histList').innerHTML = hist.slice(0, 20).map(h =>
+    item(h.dir === 'rx' ? '↓' : '↑', false, h.preview || '—', fmtTime(h.ts) + ' · ' + fmtBytes(h.size))).join('')
+    || item('·', false, 'Пока пусто', 'Скопируйте текст или сделайте скриншот');
+  el('about').textContent = live
+    ? `Получено ${st.rxCount || 0} (${fmtBytes(st.rxBytes)}), отправлено ${st.txCount || 0} (${fmtBytes(st.txBytes)}) · работает ${fmtUptime(st.uptimeSec)} · PID ${st.pid} · ${version}`
+    : version;
 }
 
 async function refreshStatus() {
@@ -539,8 +236,7 @@ async function refreshStatus() {
       renderStatus(JSON.parse(txt));
     }
   } catch (e) {
-    document.getElementById('stTitle').textContent = 'Нет доступа к KSU';
-    document.getElementById('stSub').textContent = String(e.message || e);
+    document.getElementById('state').textContent = 'Нет доступа к KernelSU: ' + (e.message || e);
   }
 }
 
@@ -559,165 +255,54 @@ async function clearLogs() {
   refreshLogs();
 }
 
-async function loadToken() {
-  try {
-    const res = await ksuExec(`${CTL} get-token`);
-    document.getElementById('tokInput').value = res.stdout.trim();
-  } catch (e) {}
+async function openApp(how) {
+  const res = await ksuExec(`${CTL} ${how}`);
+  if (res.stdout.trim() !== 'ok') toast('Приложение не установлено. Перезагрузите телефон.');
 }
 
-function toggleTokVis() {
-  const inp = document.getElementById('tokInput');
-  inp.type = inp.type === 'password' ? 'text' : 'password';
+async function pair() {
+  const field = document.getElementById('token');
+  const token = field.value.trim();
+  if (!/^[a-zA-Z0-9._-]{16,256}$/.test(token)) return toast('Нужно от 16 символов: латиница, цифры, . _ -');
+  const out = (await ksuExec(`${CTL} pair '${token}'`)).stdout.trim();
+  if (!out.startsWith('{')) return toast('ClipSync не запущен');
+  const st = JSON.parse(out);
+  const errors = { invalid: 'Токен не подходит', known: 'Этот компьютер уже добавлен', full: 'Слишком много компьютеров' };
+  toast(st.error ? errors[st.error] : 'Добавлен, ищу компьютер');
+  if (!st.error) field.value = '';
+  if (st.peers) renderStatus(st);
 }
 
-async function saveToken() {
-  const val = document.getElementById('tokInput').value.trim();
-  if (!val) return toast('Токен не может быть пустым');
-  if (!/^[a-zA-Z0-9._-]{16,}$/.test(val)) return toast('Нужно от 16 символов: латиница, цифры, . _ -');
-  const res = await ksuExec(`${CTL} set-token '${val}'`);
-  toast(res.stdout.trim() === 'ok' ? 'Токен сохранён, демон перезапущен' : 'Не удалось сохранить токен');
-  setTimeout(refreshStatus, 800);
+async function unpair(tag) {
+  const same = (curState.peers || []).filter(p => p.pairing === tag).length;
+  if (!confirm(same > 1 ? 'Отключить все компьютеры с этим токеном?' : 'Отключить компьютер?')) return;
+  await act('unpair ' + tag, 'Отключено');
 }
 
-// MARK: QR scanner. First the camera right on this page; a manager that gives web pages no
-// camera gets a detour through the camera app, whose newest photo is then read.
-let scan = null;
-
-function loadQrReader() {
-  if (window.jsQR) return Promise.resolve();
-  return new Promise((resolve, reject) => {
-    const s = document.createElement('script');
-    s.src = 'jsqr.js';
-    s.onload = resolve;
-    s.onerror = () => reject(new Error('jsqr.js'));
-    document.head.appendChild(s);
-  });
-}
-
-function readQr(source, w, h) {
-  const k = Math.min(1, 1000 / Math.max(w, h));
-  const c = document.createElement('canvas');
-  c.width = Math.round(w * k);
-  c.height = Math.round(h * k);
-  const g = c.getContext('2d', { willReadFrequently: true });
-  g.drawImage(source, 0, 0, c.width, c.height);
-  const found = jsQR(g.getImageData(0, 0, c.width, c.height).data, c.width, c.height);
-  return found ? found.data.trim() : null;
-}
-
-function scanSay(text, withButton) {
-  document.getElementById('scanText').textContent = text;
-  document.getElementById('scanRetry').style.display = withButton ? '' : 'none';
-}
-
-async function startScan() {
-  const me = scan = { stream: null, photo: false };
-  document.getElementById('scan').classList.add('show');
-  scanSay('Включаю камеру...', false);
-  try {
-    await loadQrReader();
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: 'environment', width: { ideal: 1280 } }
-    });
-    if (scan !== me) return stream.getTracks().forEach(t => t.stop());
-    me.stream = stream;
-    const video = document.getElementById('scanVideo');
-    video.srcObject = stream;
-    await video.play();
-    scanSay('Наведите камеру на QR-код', false);
-    while (scan === me) {
-      if (video.videoWidth && await useQr(readQr(video, video.videoWidth, video.videoHeight))) return;
-      await new Promise(r => setTimeout(r, 150));
-    }
-  } catch (e) {
-    if (scan === me) scanSay('Менеджер не даёт странице камеру. Сфотографируйте QR обычной камерой и вернитесь сюда: код прочитается сам.', true);
-  }
-}
-
-function stopScan() {
-  if (scan && scan.stream) scan.stream.getTracks().forEach(t => t.stop());
-  scan = null;
-  document.getElementById('scanVideo').srcObject = null;
-  document.getElementById('scan').classList.remove('show');
-}
-
-/** Saves the token if that is what the code holds. */
-async function useQr(text) {
-  if (!text) return false;
-  if (!/^[a-zA-Z0-9._-]{16,}$/.test(text)) {
-    scanSay('Это не код ClipSync', !!(scan && scan.photo));
-    return false;
-  }
-  stopScan();
-  document.getElementById('tokInput').value = text;
-  await saveToken();
-  return true;
-}
-
-async function photoScan() {
-  if (!scan) return;
-  scan.photo = true;
-  scanSay('Сфотографируйте QR-код и вернитесь сюда', true);
-  const res = await ksuExec(`${CTL} scan-start`);
-  if (res.stdout.trim() !== 'ok') scanSay('Не удалось открыть камеру. Впишите токен вручную.', true);
-}
-
-async function readPhoto() {
-  const me = scan;
-  if (!me || !me.photo || me.reading || document.hidden) return;
-  me.reading = true;
-  scanSay('Ищу код на фото...', true);
-  let seen = false;
-  // The camera app may take a few seconds to save the photo.
-  for (let i = 0; i < 6 && scan === me && !document.hidden; i++) {
-    const data = (await ksuExec(`${CTL} scan-photo`)).stdout.trim();
-    if (data) {
-      seen = true;
-      const img = new Image();
-      img.src = 'data:image/jpeg;base64,' + data;
-      try {
-        await img.decode();
-        if (await useQr(readQr(img, img.naturalWidth, img.naturalHeight))) return;
-      } catch (e) {}
-    }
-    await new Promise(r => setTimeout(r, 1000));
-  }
-  me.reading = false;
-  if (scan === me) scanSay(seen ? 'Код на фото не найден. Снимите его ближе и ровнее.' : 'Новых фото нет. Сфотографируйте QR-код.', true);
-}
-document.addEventListener('visibilitychange', readPhoto);
-
-async function doAction(act, msg) {
-  await ksuExec(`${CTL} ${act}`);
+async function act(command, msg) {
+  await ksuExec(`${CTL} ${command}`);
   toast(msg);
   setTimeout(() => { refreshStatus(); refreshLogs(); }, 500);
 }
 
-async function togglePower() {
-  if (curState.running) await doAction('stop', 'ClipSync остановлен');
-  else await doAction('start', 'ClipSync запущен');
+function togglePower() {
+  return curState.running ? act('stop', 'Остановлен') : act('start', 'Запущен');
 }
 
-async function togglePause() {
-  if (curState.paused) await doAction('resume', 'Синхронизация возобновлена');
-  else await doAction('pause', 'Синхронизация на паузе');
+function onSwitch(id, on, off) {
+  document.getElementById(id).addEventListener('change', async e => {
+    await ksuExec(`${CTL} ${e.target.checked ? on : off}`);
+    refreshStatus();
+  });
 }
+onSwitch('swOn', 'resume', 'pause');
+onSwitch('swShots', 'autoscreenshot-on', 'autoscreenshot-off');
+onSwitch('swSecret', 'skipsensitive-on', 'skipsensitive-off');
 
-async function toggleAutoShots() {
-  if (curState.autoScreenshots !== false) await doAction('autoscreenshot-off', 'Авто-отправка скриншотов выключена');
-  else await doAction('autoscreenshot-on', 'Авто-отправка скриншотов включена');
-}
-
-async function toggleSensitive() {
-  if (curState.skipSensitive) await doAction('skipsensitive-off', 'Пароли отправляются');
-  else await doAction('skipsensitive-on', 'Помеченные пароли не отправляются');
-}
-
+let version = '';
 async function loadVersion() {
   try {
-    const res = await ksuExec(`${CTL} version`);
-    document.getElementById('ver').textContent = res.stdout.trim() + ' · KSU';
+    version = (await ksuExec(`${CTL} version`)).stdout.trim();
   } catch (e) {}
 }
 
@@ -732,7 +317,6 @@ function startPolling() {
   timers = [setInterval(refreshStatus, 2000), setInterval(refreshLogs, 5000)];
 }
 
-loadToken();
 loadVersion();
 startPolling();
 document.addEventListener('visibilitychange', startPolling);

@@ -31,6 +31,8 @@ final class ClipProto {
     private static final int MAC_LEN = 32;
     private static final SecureRandom RANDOM = new SecureRandom();
 
+    /** Names the pairing without revealing its token. */
+    final String tag;
     private final byte[] disc;
     private final byte[] auth;
     private final byte[] req;
@@ -75,6 +77,12 @@ final class ClipProto {
         auth = hmac(master, utf8("auth"));
         req = hmac(master, utf8("req"));
         resp = hmac(master, utf8("resp"));
+        tag = hex(hmac(master, utf8("tag"))).substring(0, 12);
+    }
+
+    /** The same rules as on the computer: long enough, and not the default that 1.x shipped with. */
+    static boolean isToken(String s) {
+        return s.matches("[a-zA-Z0-9._-]{16,256}") && !s.equals("clipsync-local-secret");
     }
 
     static byte[] utf8(String s) {

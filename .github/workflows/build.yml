@@ -100,6 +100,62 @@ jobs:
             dist/changelog.md
           if-no-files-found: error
 
+  test-android:
+    name: Phone test (Android API ${{ matrix.api }})
+    needs: build-module
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 36]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop
+
+      - name: Download the module
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: clipsync-module
+          path: module
+
+      - name: Prepare the phone and the computer
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          SDK="$ANDROID_HOME/cmdline-tools/latest/bin"
+          IMAGE="system-images;android-${{ matrix.api }};google_apis;x86_64"
+          (yes || true) | "$SDK/sdkmanager" "$IMAGE" emulator platform-tools >/dev/null
+          echo no | "$SDK/avdmanager" create avd -n phone -k "$IMAGE" -d pixel_6
+          sudo apt-get update && sudo apt-get install -y xvfb xclip
+          pip install --quiet --break-system-packages qrcode pillow
+          cargo build --locked --manifest-path desktop/Cargo.toml
+
+      - name: Click through the tile and the panel
+        timeout-minutes: 12
+        run: python3 tests/android.py module/ClipSync-KSU-*.zip screenshots
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-screenshots-${{ matrix.api }}
+          path: screenshots
+          if-no-files-found: ignore
+
+      - name: TEMP print screenshots
+        if: always()
+        run: |
+          for f in screenshots/*.png; do
+            python3 -c "import sys;from PIL import Image;i=Image.open(sys.argv[1]).convert('RGB');i.thumbnail((700,900));i.save('/tmp/s.jpg',quality=70)" "$f"
+            echo "SHOT $(basename "$f" .png) $(base64 -w0 /tmp/s.jpg)"
+          done
+
   build-desktop:
     name: Build Desktop Daemon (${{ matrix.label }})
     strategy:
@@ -196,7 +252,7 @@ jobs:
   release:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-module, build-desktop]
+    needs: [build-module, test-android, build-desktop]
     runs-on: ubuntu-latest
     permissions:
       contents: write

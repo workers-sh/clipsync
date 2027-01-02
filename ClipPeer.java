@@ -25,7 +25,7 @@ final class ClipPeer {
         /** False while the phone sleeps and need not listen for clips. */
         boolean isAwake();
 
-        void onClip(ClipPeer peer, String type, String mime, String name, byte[] data);
+        void onClip(ClipPeer peer, Item item);
 
         void onSent(ClipPeer peer, Item item);
 
@@ -38,14 +38,17 @@ final class ClipPeer {
     static final class Item {
         final String type, mime, name, preview;
         final byte[] data;
+        /** Marked as a password by the app that copied it. */
+        final boolean secret;
         final long createdMs = nowMs();
 
-        Item(String type, String mime, String name, byte[] data, String preview) {
+        Item(String type, String mime, String name, byte[] data, String preview, boolean secret) {
             this.type = type;
             this.mime = mime;
             this.name = name;
             this.data = data;
             this.preview = preview;
+            this.secret = secret;
         }
     }
 
@@ -78,7 +81,7 @@ final class ClipPeer {
     /** How long an unsent clip stays worth sending. */
     long itemTtlMs = 5 * 60_000;
 
-    private final ClipProto proto;
+    final ClipProto proto;
     private final Host host;
     private volatile boolean closed;
     private final ArrayDeque<Item> queue = new ArrayDeque<>();
@@ -256,8 +259,8 @@ final class ClipPeer {
                 synchronized (sessionLock) {
                     lastSeq = r.getLong("seq");
                 }
-                host.onClip(this, r.get("type", "text"), r.get("mime", "text/plain"),
-                        r.get("name", "clip.bin"), r.data);
+                host.onClip(this, new Item(r.get("type", "text"), r.get("mime", "text/plain"),
+                        r.get("name", "clip.bin"), r.data, "", r.header.containsKey("secret")));
             } catch (IOException e) {
                 failed("Pull", e);
                 pause(backoff);
@@ -317,6 +320,7 @@ final class ClipPeer {
             try {
                 ClipProto.Frame f = new ClipProto.Frame()
                         .put("type", item.type).put("mime", item.mime).put("name", item.name);
+                if (item.secret) f.put("secret", 1);
                 f.data = item.data;
                 String st = call("clip", f, 60_000).get("st", "");
                 seen();

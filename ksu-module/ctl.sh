@@ -2,9 +2,10 @@
 MODDIR="${0%/*}"
 STATE_DIR="/data/local/tmp/clipsync"
 LOG_FILE="$STATE_DIR/clipsync.log"
-TOKEN_FILE="$MODDIR/token.txt"
+OLD_TOKEN="$MODDIR/token.txt" # up to 2.0 the only token; now they live in $STATE_DIR/tokens
+APP=sh.workers.clipsync
 STOP_FLAG="$MODDIR/manual_stop"
-STOPPED='{"running":false,"paused":false,"peers":[],"history":[]}'
+STOPPED='{"running":false,"paused":false,"pairings":[],"peers":[],"history":[]}'
 
 # The daemon runs as "shell" and owns STATE_DIR. Root never writes there itself: through a
 # planted symlink that would let any adb user overwrite system files.
@@ -15,25 +16,30 @@ as_shell() {
   su "$SHELL_USER" -c "umask 077; $1"
 }
 
-valid_token() {
-  case "$1" in
-    clipsync-local-secret | *[!a-zA-Z0-9._-]*) return 1 ;;
-  esac
-  [ "${#1}" -ge 16 ]
+# Prints the uid of the quick panel app if what is installed is exactly what this module brings.
+app_uid() {
+  APK="$(pm path --user 0 $APP 2>/dev/null | sed -n '1s/^package://p')"
+  [ -n "$APK" ] && cmp -s "$APK" "$MODDIR/ClipSync.apk" || return 1
+  pm list packages -U --user 0 $APP | sed -n "s/^package:$APP uid:\([0-9]*\).*/\1/p"
 }
 
-save_token() {
-  (umask 077; printf '%s\n' "$1" > "$TOKEN_FILE.tmp") && mv -f "$TOKEN_FILE.tmp" "$TOKEN_FILE"
+install_app() {
+  app_uid >/dev/null && return 0
+  as_shell "cat > $STATE_DIR/app.apk && chmod 0644 $STATE_DIR/app.apk" < "$MODDIR/ClipSync.apk"
+  # Some systems read only a file, others only a stream; a foreign signature needs a clean install.
+  put_app || { pm uninstall --user 0 $APP; put_app; }
+  as_shell "rm -f $STATE_DIR/app.apk"
 }
 
-# Prints the token; replaces a missing, short or publicly known one.
-get_token() {
-  TOKEN="$(tr -d '\r\n ' < "$TOKEN_FILE" 2>/dev/null)"
-  if ! valid_token "$TOKEN"; then
-    TOKEN="$(tr -d '\n-' < /proc/sys/kernel/random/uuid)"
-    save_token "$TOKEN"
-  fi
-  echo "$TOKEN"
+put_app() {
+  pm install -r --user 0 "$STATE_DIR/app.apk" && return 0
+  cat "$MODDIR/ClipSync.apk" | pm install -r --user 0 -S "$(stat -c %s "$MODDIR/ClipSync.apk")"
+}
+
+# Puts the tile into the quick panel once, so that a tile the user removed stays removed.
+add_tile() {
+  [ -f "$MODDIR/tile_added" ] && return 0
+  cmd statusbar add-tile $APP/.ClipTile && touch "$MODDIR/tile_added"
 }
 
 get_pids() {
@@ -68,13 +74,20 @@ start_daemon() {
   if is_running; then
     return 0
   fi
-  if ! as_shell "mkdir -p $STATE_DIR && chmod 0700 $STATE_DIR && cd $STATE_DIR && rm -f clipsync.dex token status.json manual_stop peer.txt"; then
+  if ! as_shell "mkdir -p $STATE_DIR && chmod 0700 $STATE_DIR && cd $STATE_DIR && rm -f clipsync.dex token status.json manual_stop peer.txt scan.mark"; then
     echo "cannot run commands as the shell user" >&2
     return 1
   fi
   install_dex
-  get_token | as_shell "cat > $STATE_DIR/token"
-  as_shell "CLASSPATH=$STATE_DIR/clipsync.dex nohup app_process /system/bin ClipSyncAndroid --state-dir $STATE_DIR >>$LOG_FILE 2>&1 </dev/null &"
+  if [ ! -e "$STATE_DIR/tokens" ] && [ -f "$OLD_TOKEN" ]; then
+    as_shell "cat > $STATE_DIR/tokens" < "$OLD_TOKEN"
+  fi
+  UID_ARG=""
+  if [ -f "$MODDIR/ClipSync.apk" ]; then
+    install_app >"$MODDIR/app.log" 2>&1
+    APP_UID="$(app_uid)" && UID_ARG="--app-uid $APP_UID" && add_tile >>"$MODDIR/app.log" 2>&1
+  fi
+  as_shell "CLASSPATH=$STATE_DIR/clipsync.dex nohup app_process /system/bin ClipSyncAndroid --state-dir $STATE_DIR $UID_ARG >>$LOG_FILE 2>&1 </dev/null &"
   sleep 0.6
 }
 
@@ -96,7 +109,7 @@ case "$1" in
     kill_daemon
     start_daemon && echo "restarted"
     ;;
-  pause | resume | rediscover | cleanup)
+  pause | resume | rediscover | cleanup | clear-history)
     ctl_req "/$1"
     ;;
   autoscreenshot-on | autoscreenshot-off | skipsensitive-on | skipsensitive-off)
@@ -105,36 +118,26 @@ case "$1" in
   status)
     if is_running; then
       OUT="$(ctl_req "/status")"
-      [ -n "$OUT" ] || OUT='{"running":true,"starting":true,"peers":[],"history":[]}'
+      [ -n "$OUT" ] || OUT='{"running":true,"starting":true,"pairings":[],"peers":[],"history":[]}'
       echo "$OUT"
     else
       echo "$STOPPED"
     fi
     ;;
-  get-token)
-    get_token
+  pair | unpair)
+    case "$2" in
+      '' | *[!a-zA-Z0-9._-]*) echo '{"error":"invalid"}' ;;
+      *) ctl_req "/$1/$2" ;;
+    esac
     ;;
-  set-token)
-    NEW_TOK="$(printf '%s' "$2" | tr -d '\r\n ')"
-    if valid_token "$NEW_TOK"; then
-      save_token "$NEW_TOK"
-      kill_daemon
-      start_daemon && echo "ok"
-    else
-      echo "invalid"
-    fi
-    ;;
-  scan-start)
-    # For managers that give web pages no camera: take a photo with the camera app instead.
-    as_shell "mkdir -p $STATE_DIR && touch $STATE_DIR/scan.mark && am start -a android.media.action.STILL_IMAGE_CAMERA" >/dev/null 2>&1 && echo "ok"
-    ;;
-  scan-photo)
-    # Prints the newest photo taken since scan-start as a base64 JPEG, if there is one.
-    [ -f "$STATE_DIR/clipsync.dex" ] || install_dex
-    as_shell "
-      cd $STATE_DIR || exit 1
-      photo=\$(find /sdcard/DCIM /sdcard/Pictures -type f -newer scan.mark ! -name '.*' -exec ls -t {} + 2>/dev/null | head -n 1)
-      [ -n \"\$photo\" ] && CLASSPATH=$STATE_DIR/clipsync.dex app_process /system/bin ClipSyncPhoto \"\$photo\" 2>/dev/null"
+  open | scan)
+    SCAN=false
+    [ "$1" = scan ] && SCAN=true
+    # am reports errors in its output, not in its exit code.
+    case "$(am start --user 0 -n $APP/.SheetActivity --ez scan $SCAN 2>&1)" in
+      *Error*) echo "failed" ;;
+      *) echo "ok" ;;
+    esac
     ;;
   version)
     sed -n 's/^version=//p' "$MODDIR/module.prop"
@@ -151,6 +154,6 @@ case "$1" in
     echo "cleared"
     ;;
   *)
-    echo "Usage: $0 {start|stop|restart|pause|resume|rediscover|cleanup|status|version|get-token|set-token TOKEN|scan-start|scan-photo|logs|clear-logs|autoscreenshot-on|autoscreenshot-off|skipsensitive-on|skipsensitive-off}"
+    echo "Usage: $0 {start|stop|restart|pause|resume|rediscover|cleanup|clear-history|status|version|pair TOKEN|unpair TAG|open|scan|logs|clear-logs|autoscreenshot-on|autoscreenshot-off|skipsensitive-on|skipsensitive-off}"
     ;;
 esac

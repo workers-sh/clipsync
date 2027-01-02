@@ -73,31 +73,41 @@ resolve_android_sdk() {
 if [ "$BUILD_MODULE" -eq 1 ]; then
   resolve_android_sdk
 
-  echo "==> [Module 1/2] Compiling ClipSyncAndroid.java -> clipsync.dex..."
+  echo "==> [Module 1/3] Compiling ClipSyncAndroid.java -> clipsync.dex..."
   DEX_WORK="$WORK_DIR/dex"
   mkdir -p "$DEX_WORK/classes" "$DEX_WORK/out"
   javac --release 11 -classpath "$ANDROID_JAR" -d "$DEX_WORK/classes" \
     "$ROOT/stubs/android/content/IOnPrimaryClipChangedListener.java" \
-    "$ROOT/ClipProto.java" "$ROOT/ClipPeer.java" "$ROOT/ClipSyncAndroid.java" "$ROOT/ClipSyncPhoto.java"
+    "$ROOT/ClipProto.java" "$ROOT/ClipPeer.java" "$ROOT/ClipSyncAndroid.java"
   "$ANDROID_BUILD_TOOLS/d8" --min-api 29 --lib "$ANDROID_JAR" \
     --output "$DEX_WORK/out" \
     $(find "$DEX_WORK/classes" -name '*.class')
   mv "$DEX_WORK/out/classes.dex" "$OUT_DIR/clipsync.dex"
   ls -lh "$OUT_DIR/clipsync.dex"
 
-  echo "==> [Module 2/2] Packaging ClipSync-KSU-${VERSION}.zip..."
+  if [ -z "${VERSION_CODE:-}" ] && [[ "$VERSION" =~ ^v?([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+    VERSION_CODE=$((10#${BASH_REMATCH[1]} * 10000 + 10#${BASH_REMATCH[2]} * 100 + 10#${BASH_REMATCH[3]}))
+  fi
+
+  echo "==> [Module 2/3] Building the quick panel app..."
+  (
+    cd "$ROOT/android-app"
+    ./gradlew --no-daemon --quiet assembleRelease \
+      -Pclipsync.version="${VERSION#v}" -Pclipsync.versionCode="${VERSION_CODE:-1}"
+  )
+  cp -f "$ROOT/android-app/build/outputs/apk/release/ClipSync-release.apk" "$OUT_DIR/ClipSync.apk"
+  ls -lh "$OUT_DIR/ClipSync.apk"
+
+  echo "==> [Module 3/3] Packaging ClipSync-KSU-${VERSION}.zip..."
   STAGE="$WORK_DIR/stage"
   mkdir -p "$STAGE"
   cp -a "$ROOT/ksu-module/." "$STAGE/"
   rm -f "$STAGE/token.txt"
-  cp -f "$OUT_DIR/clipsync.dex" "$STAGE/clipsync.dex"
+  cp -f "$OUT_DIR/clipsync.dex" "$OUT_DIR/ClipSync.apk" "$STAGE/"
 
   if [ -n "${VERSION:-}" ]; then
     sed "s/^version=.*/version=${VERSION}/" "$STAGE/module.prop" > "$STAGE/module.prop.tmp"
     mv "$STAGE/module.prop.tmp" "$STAGE/module.prop"
-    if [ -z "${VERSION_CODE:-}" ] && [[ "$VERSION" =~ ^v?([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
-      VERSION_CODE=$((10#${BASH_REMATCH[1]} * 10000 + 10#${BASH_REMATCH[2]} * 100 + 10#${BASH_REMATCH[3]}))
-    fi
     if [ -n "${VERSION_CODE:-}" ]; then
       sed "s/^versionCode=.*/versionCode=${VERSION_CODE}/" "$STAGE/module.prop" > "$STAGE/module.prop.tmp"
       mv "$STAGE/module.prop.tmp" "$STAGE/module.prop"

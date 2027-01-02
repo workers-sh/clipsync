@@ -13,9 +13,10 @@ public class E2E {
     static final ClipPeer.Host HOST = new ClipPeer.Host() {
         public boolean isPaused() { return paused; }
         public boolean isAwake() { return true; }
-        public void onClip(ClipPeer p, String type, String mime, String name, byte[] data) {
-            events.add("clip " + type + " " + (type.equals("text")
-                    ? new String(data, java.nio.charset.StandardCharsets.UTF_8) : name + " " + ClipProto.sha256Hex(data)));
+        public void onClip(ClipPeer p, ClipPeer.Item i) {
+            events.add("clip " + i.type + " " + (i.type.equals("text")
+                    ? new String(i.data, java.nio.charset.StandardCharsets.UTF_8)
+                    : i.name + " " + ClipProto.sha256Hex(i.data)));
         }
         public void onSent(ClipPeer p, ClipPeer.Item i) { events.add("sent " + i.name); }
         public void onStatus(ClipPeer p) { events.add("status " + p.reachable + " " + p.wrongToken); }
@@ -63,13 +64,13 @@ public class E2E {
             String[] c = line.split(" ", 2);
             switch (c[0]) {
                 case "text":
-                    peer.offer(new ClipPeer.Item("text", "text/plain", "clip.txt", ClipProto.utf8(c[1]), c[1]));
+                    peer.offer(new ClipPeer.Item("text", "text/plain", "clip.txt", ClipProto.utf8(c[1]), c[1], false));
                     break;
                 case "file": {
                     String[] f = c[1].split(" ");
                     java.io.File file = new java.io.File(f[0]);
                     peer.offer(new ClipPeer.Item(f[1], f[2], file.getName(),
-                            java.nio.file.Files.readAllBytes(file.toPath()), file.getName()));
+                            java.nio.file.Files.readAllBytes(file.toPath()), file.getName(), false));
                     break;
                 }
                 case "pause": paused = true; break;

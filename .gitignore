@@ -2,6 +2,7 @@
 dist/
 *.zip
 *.dex
+*.apk
 clipsync-desktop
 clipsync-desktop.exe
 
