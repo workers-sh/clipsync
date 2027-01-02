@@ -55,6 +55,8 @@ Syncs text, images, screenshots, and files up to 25 MB over your local LAN with 
 
 **Windows:** download `clipsync-desktop-windows-x86_64.zip` from [**Releases**](https://github.com/workers-sh/clipsync/releases), unpack the whole folder and run `clipsync-desktop.exe`. The window shows a QR code: on the phone press **Сканировать QR** in the ClipSync WebUI. Everything else is in the window too. Needs Windows 10 1809 or later.
 
+<img src="docs/assets/windows.jpg" alt="ClipSync on Windows" width="640" />
+
 **macOS / Linux:** download the prebuilt binary for your OS from [**Releases**](https://github.com/workers-sh/clipsync/releases) (or build locally) and pair it with the phone. Either let the computer make the token:
 
 ```bash

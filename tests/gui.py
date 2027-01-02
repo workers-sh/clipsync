@@ -127,6 +127,15 @@ def menu_item(text):
     return None
 
 
+def tray_menu(text):
+    """Opens the menu; again if the click fell on a panel that was just closing."""
+    def go():
+        tray_icon().click_input(button="right")
+        time.sleep(1)
+        return menu_item(text)
+    return wait("the menu opens", go, 20)
+
+
 def texts():
     return "\n".join(c.window_text() for c in window().descendants())
 
@@ -279,14 +288,11 @@ def main():
         # Explorer repaints the taskbar when told about the change.
         win32gui.SendMessageTimeout(0xFFFF, 0x1A, 0, "ImmersiveColorSet", 2, 2000)
         time.sleep(1.5)
-        icon = tray_icon()
-        icon.click_input(button="right")
-        menu = wait("the menu opens", lambda: menu_item("Пауза"))
+        menu = tray_menu("Пауза")
         ImageGrab.grab().save(SHOTS / f"11-tray-{'light' if light else 'dark'}.png")
         menu.click_input()
         wait("the menu acts", lambda: ("На паузе" in texts()) == bool(light))
-    tray_icon().click_input(button="right")
-    wait("the menu opens", lambda: menu_item("Выход")).click_input()
+    tray_menu("Выход").click_input()
     assert pc.wait(10) == 0
     crash = tmp / "clipsync/crash.txt"
     assert not crash.exists(), crash.read_text()
