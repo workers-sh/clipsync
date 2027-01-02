@@ -6,7 +6,7 @@
 
 **Ultra-fast local Wi-Fi clipboard sync between Android (KernelSU / Magisk) and Desktop (macOS / Linux / Windows)**
 
-Syncs text, images, screenshots, and files up to 25 MB over your local LAN with zero cloud dependencies, powered by a **Rust desktop daemon** and a lightweight **Android `app_process` DEX agent** with a KernelSU WebUI dashboard.
+Syncs text, images, screenshots, and files up to 25 MB over your local LAN with zero cloud dependencies, powered by a **Rust desktop daemon** and a lightweight **Android `app_process` DEX agent** with a Quick Settings tile and a KernelSU WebUI.
 
 [![Release](https://img.shields.io/github/v/release/workers-sh/clipsync?color=38bdf8&label=release&style=flat-square)](https://github.com/workers-sh/clipsync/releases)
 [![Build](https://img.shields.io/github/actions/workflow/status/workers-sh/clipsync/build.yml?branch=main&label=build&style=flat-square)](https://github.com/workers-sh/clipsync/actions/workflows/build.yml)
@@ -23,11 +23,12 @@ Syncs text, images, screenshots, and files up to 25 MB over your local LAN with 
 
 - **100% local LAN sync**: Automatic peer discovery over UDP (`:45890`) and direct HTTP transfer (`:45891`) encrypted with AES-256-GCM keys derived from a shared token, which itself is never sent — no cloud servers, no accounts, no telemetry.
 - **Text, images, screenshots & files**: Bidirectional clipboard sync up to **25 MB**, including automatic screenshot push from Android and automatic cleanup of old transferred files. A copy of several files at once is not sent.
-- **Several computers**: One phone syncs with up to 8 computers that share its token. Computers with the same token also sync with each other directly, with or without a phone.
+- **Several computers**: One phone syncs with up to 8 computers, each with its own token or a shared one. Computers with the same token also sync with each other directly, with or without a phone.
 - **Survives short disconnects**: Clips copied on the phone are kept for 5 minutes and sent once the computer is back.
-- **Zero-APK Android agent**: Runs as a tiny `clipsync.dex` process via `app_process` (`uid 2000` shell) with near-zero battery and RAM overhead, sleep-aware pausing, and SHA-256 echo suppression.
-- **KernelSU WebUI dashboard**: Inspect peer status, live sync history, logs, pause/resume sync, toggle auto-screenshot, stop sending passwords (off by default), and scan, view or change the shared token right inside KernelSU Manager.
-- **Windows interface**: A native WinUI 3 window with devices, history, pairing, settings and log.
+- **Quick Settings tile**: The module brings a small app without a launcher icon. Its tile opens a Material 3 panel with the connected computers, a QR scanner for adding one, switches and the latest clips.
+- **Light Android agent**: The sync itself runs as a tiny `clipsync.dex` process via `app_process` (`uid 2000` shell) with near-zero battery and RAM overhead, sleep-aware pausing, and SHA-256 echo suppression.
+- **KernelSU WebUI**: The same in KernelSU Manager, plus start, stop, cleanup and the log.
+- **Windows interface**: A native WinUI 3 window with devices, pairing, settings, log and a clip history that stays on disk.
 - **Cross-platform Rust desktop daemon**: Native binaries for **macOS (arm64)**, **Linux (x86_64, Wayland & X11)**, and **Windows (x86_64)**, with a tray icon and start at login.
 - **KernelSU `updateJson` auto-updates**: New module releases are delivered directly inside KernelSU / Magisk Manager.
 
@@ -38,7 +39,8 @@ Syncs text, images, screenshots, and files up to 25 MB over your local LAN with 
 | Component | Description |
 | :--- | :--- |
 | **`desktop/`** | Cross-platform Rust daemon (`clipsync-desktop`). Monitors desktop clipboard via `arboard`, broadcasts LAN discovery beacons on UDP `:45890`, serves/receives clipboard payloads over HTTP `:45891`, and cleans up stale received files automatically. |
-| **`ClipSyncAndroid.java`** | Lightweight Android DEX agent (`clipsync.dex`, with `ClipProto.java` and `ClipPeer.java` for the network part) launched via `app_process`. Needs Android 10 or later. Hooks primary clipboard changes (`IOnPrimaryClipChangedListener`), detects screen/sleep state, watches screenshots, and exposes a local control API (`127.0.0.1:45892`) for the WebUI. |
+| **`ClipSyncAndroid.java`** | Lightweight Android DEX agent (`clipsync.dex`, with `ClipProto.java` and `ClipPeer.java` for the network part) launched via `app_process`. Needs Android 10 or later. Hooks primary clipboard changes (`IOnPrimaryClipChangedListener`), detects screen/sleep state, watches screenshots, and takes commands from the WebUI (`127.0.0.1:45892`, with a key) and from the app (Binder, checked by uid). |
+| **`android-app/`** | The tile and its panel (Kotlin, Compose, Material 3). `ctl.sh` installs the APK from the module at start; it holds no root and only talks to the agent. |
 | **`ksu-module/`** | KernelSU / Magisk module scripts (`customize.sh`, `service.sh`, `action.sh`, `ctl.sh`, `uninstall.sh`) and the embedded KernelSU WebUI (`webroot/index.html`). |
 
 ---
@@ -49,22 +51,22 @@ Syncs text, images, screenshots, and files up to 25 MB over your local LAN with 
 
 1. Download `ClipSync-KSU-<version>.zip` from [**Releases**](https://github.com/workers-sh/clipsync/releases).
 2. Flash the ZIP in **KernelSU / KernelSU Next** (or Magisk) and reboot.
-3. Open the **ClipSync WebUI** in KernelSU Manager to view (or customize) your generated sync token.
+3. The **ClipSync** tile appears in the Quick Settings panel. If it does not, add it there by hand (edit mode).
 
 ### 2. Desktop (macOS / Linux / Windows)
 
-**Windows:** download `clipsync-desktop-windows-x86_64.zip` from [**Releases**](https://github.com/workers-sh/clipsync/releases), unpack the whole folder and run `clipsync-desktop.exe`. The window shows a QR code: on the phone press **Сканировать QR** in the ClipSync WebUI. Everything else is in the window too. Needs Windows 10 1809 or later.
+**Windows:** download `clipsync-desktop-windows-x86_64.zip` from [**Releases**](https://github.com/workers-sh/clipsync/releases), unpack the whole folder and run `clipsync-desktop.exe`. The window shows a QR code: on the phone tap the ClipSync tile, then **Подключить компьютер**. Everything else is in the window too. Needs Windows 10 1809 or later.
 
 <img src="docs/assets/windows.jpg" alt="ClipSync on Windows" width="640" />
 
-**macOS / Linux:** download the prebuilt binary for your OS from [**Releases**](https://github.com/workers-sh/clipsync/releases) (or build locally) and pair it with the phone. Either let the computer make the token:
+**macOS / Linux:** download the prebuilt binary for your OS from [**Releases**](https://github.com/workers-sh/clipsync/releases) (or build locally) and show its QR code:
 
 ```bash
 chmod +x clipsync-desktop
 ./clipsync-desktop --pair
 ```
 
-Then press **Сканировать QR** in the ClipSync WebUI on the phone. Or use the token the phone, or another computer, already has:
+Then tap the ClipSync tile on the phone and **Подключить компьютер**. To let computers sync with each other without the phone, give them the same token:
 
 ```bash
 ./clipsync-desktop --token "<YOUR_TOKEN>"
@@ -85,7 +87,7 @@ Options (remembered, except the last four):
 
 On Linux the tray icon needs a desktop with StatusNotifierItem support (KDE, or GNOME with the AppIndicator extension).
 
-> **Upgrading from 1.x:** update the phone and the computer together, the protocols are incompatible. Tokens shorter than 16 characters and the old default `clipsync-local-secret` are no longer accepted; the phone replaces them with a random one.
+> **Upgrading from 1.x:** update the phone and the computer together, the protocols are incompatible. Tokens shorter than 16 characters and the old default `clipsync-local-secret` are no longer accepted; the phone drops them, so pair again.
 
 ---
 
@@ -93,7 +95,7 @@ On Linux the tray icon needs a desktop with StatusNotifierItem support (KDE, or 
 
 ### Prerequisites
 
-- **For the KernelSU module**: Android SDK (`ANDROID_HOME` or `ANDROID_SDK_ROOT` with `build-tools` `d8` and `platforms/android-*`), JDK 11+ (`javac`), `zip`
+- **For the KernelSU module**: Android SDK (`ANDROID_HOME` or `ANDROID_SDK_ROOT` with `build-tools` `d8` and `platforms/android-37.1`), JDK 17+, `zip`
 - **For the desktop daemon**: Rust toolchain (`cargo`, `rustc`)
 
 ### Build Everything
@@ -128,7 +130,7 @@ python3 tests/e2e.py x11
 sudo python3 tests/pair.py
 ```
 
-`e2e.py` runs the real daemon against the phone's network code; it needs a JDK, `xvfb` and `xclip` (or `sway` and `wl-clipboard` with `wayland` as the argument). `pair.py` runs two computers in separate network namespaces. `tests/gui.py` clicks through the Windows interface.
+`e2e.py` runs the real daemon against the phone's network code; it needs a JDK, `xvfb` and `xclip` (or `sway` and `wl-clipboard` with `wayland` as the argument). `pair.py` runs two computers in separate network namespaces. `tests/gui.py` clicks through the Windows interface, `tests/android.py` through the tile and the panel on an emulator.
 
 ### Development & Pre-commit Hooks
 

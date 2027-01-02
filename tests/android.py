@@ -35,7 +35,7 @@ def spawn(*cmd, **kw):
 
 
 def adb(*args, binary=False, check=True, timeout=60):
-    r = subprocess.run(["adb", *map(str, args)], capture_output=True, timeout=timeout)
+    r = subprocess.run([str(SDK / "platform-tools/adb"), *map(str, args)], capture_output=True, timeout=timeout)
     if check and r.returncode:
         raise AssertionError(f"adb {args}: {r.stdout!r} {r.stderr!r}")
     return r.stdout if binary else r.stdout.decode("utf-8", "replace").strip()

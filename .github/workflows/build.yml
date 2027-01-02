@@ -131,6 +131,8 @@ jobs:
           SDK="$ANDROID_HOME/cmdline-tools/latest/bin"
           IMAGE="system-images;android-${{ matrix.api }};google_apis;x86_64"
           (yes || true) | "$SDK/sdkmanager" "$IMAGE" emulator platform-tools >/dev/null
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd" && mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           echo no | "$SDK/avdmanager" create avd -n phone -k "$IMAGE" -d pixel_6
           sudo apt-get update && sudo apt-get install -y xvfb xclip
           pip install --quiet --break-system-packages qrcode pillow

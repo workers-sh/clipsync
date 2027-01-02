@@ -3,5 +3,5 @@ name=ClipSync
 version=v2.1.0
 versionCode=20100
 author=waterlaw
-description=Ultra-fast encrypted local Wi-Fi clipboard sync (text, images, screenshots, files up to 25MB, sleep-aware) with KernelSU WebUI dashboard.
+description=Ultra-fast encrypted local Wi-Fi clipboard sync (text, images, screenshots, files up to 25MB, sleep-aware) with a Quick Settings tile and KernelSU WebUI.
 updateJson=https://github.com/workers-sh/clipsync/releases/latest/download/update.json
