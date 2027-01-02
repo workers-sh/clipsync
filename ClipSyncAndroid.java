@@ -246,7 +246,7 @@ public class ClipSyncAndroid {
         sb.append("\"rxCount\":").append(rxCount.get()).append(",");
         sb.append("\"txBytes\":").append(txBytes.get()).append(",");
         sb.append("\"rxBytes\":").append(rxBytes.get()).append(",");
-        sb.append("\"binderFastIo\":").append(iActivityManager != null).append(",");
+        sb.append("\"binderFastIo\":").append(attributionSource != null).append(",");
         sb.append("\"history\":[");
         synchronized (historyJson) {
             boolean first = true;
@@ -523,9 +523,11 @@ public class ClipSyncAndroid {
         log("Connected to IClipboard (" + mGetPrimaryClip.getParameterCount() + "-argument API)");
 
         try {
-            attributionSource = new AttributionSource.Builder(Process.myUid())
-                    .setPackageName(CALLING_PKG)
-                    .build();
+            if (Build.VERSION.SDK_INT >= 31) {
+                attributionSource = new AttributionSource.Builder(Process.myUid())
+                        .setPackageName(CALLING_PKG)
+                        .build();
+            }
             IBinder amBinder = (IBinder) sm.getMethod("getService", String.class).invoke(null, "activity");
             Class<?> amStub = Class.forName("android.app.IActivityManager$Stub");
             iActivityManager = amStub.getMethod("asInterface", IBinder.class).invoke(null, amBinder);
@@ -609,7 +611,7 @@ public class ClipSyncAndroid {
     }
 
     private static Object getProvider(String authority) {
-        if (iActivityManager == null || mGetContentProviderExternal == null) return null;
+        if (iActivityManager == null || attributionSource == null) return null; // then the command line does it
         return providerCache.computeIfAbsent(authority, auth -> {
             try {
                 Object holder = mGetContentProviderExternal.invoke(iActivityManager, auth, 0, providerToken, "*clipsync*");

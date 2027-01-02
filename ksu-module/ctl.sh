@@ -16,30 +16,33 @@ as_shell() {
   su "$SHELL_USER" -c "umask 077; $1"
 }
 
+# The system must not be handed our own files as input or output: it may not touch them, and
+# then the whole call fails. So the input is empty and the output goes through a pipe.
+
 # Prints the uid of the quick panel app if what is installed is exactly what this module brings.
 app_uid() {
-  APK="$(pm path --user 0 $APP 2>/dev/null | sed -n '1s/^package://p')"
+  APK="$(pm path --user 0 $APP </dev/null 2>/dev/null | sed -n '1s/^package://p')"
   [ -n "$APK" ] && cmp -s "$APK" "$MODDIR/ClipSync.apk" || return 1
-  pm list packages -U --user 0 $APP | sed -n "s/^package:$APP uid:\([0-9]*\).*/\1/p"
+  pm list packages -U --user 0 $APP </dev/null 2>/dev/null | sed -n "s/^package:$APP uid:\([0-9]*\).*/\1/p"
 }
 
 install_app() {
   app_uid >/dev/null && return 0
   as_shell "cat > $STATE_DIR/app.apk && chmod 0644 $STATE_DIR/app.apk" < "$MODDIR/ClipSync.apk"
   # Some systems read only a file, others only a stream; a foreign signature needs a clean install.
-  put_app || { pm uninstall --user 0 $APP; put_app; }
+  put_app || { pm uninstall --user 0 $APP </dev/null; put_app; }
   as_shell "rm -f $STATE_DIR/app.apk"
 }
 
 put_app() {
-  pm install -r --user 0 "$STATE_DIR/app.apk" && return 0
+  pm install -r --user 0 "$STATE_DIR/app.apk" </dev/null && return 0
   cat "$MODDIR/ClipSync.apk" | pm install -r --user 0 -S "$(stat -c %s "$MODDIR/ClipSync.apk")"
 }
 
 # Puts the tile into the quick panel once, so that a tile the user removed stays removed.
 add_tile() {
   [ -f "$MODDIR/tile_added" ] && return 0
-  cmd statusbar add-tile $APP/.ClipTile && touch "$MODDIR/tile_added"
+  cmd statusbar add-tile $APP/.ClipTile </dev/null && touch "$MODDIR/tile_added"
 }
 
 get_pids() {
@@ -84,8 +87,9 @@ start_daemon() {
   fi
   UID_ARG=""
   if [ -f "$MODDIR/ClipSync.apk" ]; then
-    install_app >"$MODDIR/app.log" 2>&1
-    APP_UID="$(app_uid)" && UID_ARG="--app-uid $APP_UID" && add_tile >>"$MODDIR/app.log" 2>&1
+    install_app 2>&1 | cat >"$MODDIR/app.log"
+    APP_UID="$(app_uid)" && UID_ARG="--app-uid $APP_UID"
+    [ -z "$UID_ARG" ] || add_tile 2>&1 | cat >>"$MODDIR/app.log"
   fi
   as_shell "CLASSPATH=$STATE_DIR/clipsync.dex nohup app_process /system/bin ClipSyncAndroid --state-dir $STATE_DIR $UID_ARG >>$LOG_FILE 2>&1 </dev/null &"
   sleep 0.6
@@ -134,7 +138,7 @@ case "$1" in
     SCAN=false
     [ "$1" = scan ] && SCAN=true
     # am reports errors in its output, not in its exit code.
-    case "$(am start --user 0 -n $APP/.SheetActivity --ez scan $SCAN 2>&1)" in
+    case "$(am start --user 0 -n $APP/.SheetActivity --ez scan $SCAN </dev/null 2>&1)" in
       *Error*) echo "failed" ;;
       *) echo "ok" ;;
     esac
